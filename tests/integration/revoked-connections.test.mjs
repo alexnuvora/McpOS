@@ -1,0 +1,50 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createClient} from "@supabase/supabase-js";
+import {createServerClient} from "@supabase/ssr";
+import {randomUUID,createHash} from "node:crypto";
+const base=process.env.MCPOS_TEST_APP_URL,db=process.env.MCPOS_TEST_SUPABASE_URL,key=process.env.MCPOS_TEST_SERVICE_ROLE_KEY,publishable=process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+for(const value of [base,db]){const u=new URL(value);assert.equal(u.hostname,"127.0.0.1");assert.equal(u.protocol,"http:");}
+const admin=createClient(db,key,{auth:{persistSession:false,autoRefreshToken:false}});
+const hash=()=>createHash("sha256").update(randomUUID()).digest("hex");
+test("only owned revoked connections can be removed; history is retained",async()=>{
+ const email="billing-ci@example.invalid",password="fixture-"+randomUUID();
+ const created=await admin.auth.admin.createUser({email,password,email_confirm:true});assert.ifError(created.error);
+ const other=await admin.auth.admin.createUser({email:randomUUID()+"@example.invalid",password,email_confirm:true});assert.ifError(other.error);
+ const user=created.data.user.id,foreign=other.data.user.id;
+ const revoked=randomUUID(),active=randomUUID(),foreignDevice=randomUUID(),revokedClient=randomUUID(),activeClient=randomUUID(),foreignClient=randomUUID();
+ const now=new Date().toISOString();
+ try{
+  const d=await admin.from("mcpos_devices").insert([{id:revoked,user_id:user,device_name:"Revoked phone",platform:"android",status:"revoked",revoked_at:now},{id:active,user_id:user,device_name:"Active PC",platform:"windows",status:"offline"},{id:foreignDevice,user_id:foreign,device_name:"Other revoked",platform:"windows",status:"revoked",revoked_at:now}]);assert.ifError(d.error);
+  const c=await admin.from("mcpos_mcp_clients").insert([{id:revokedClient,user_id:user,client_name:"Revoked AI",token_hash:hash(),revoked_at:now},{id:activeClient,user_id:user,client_name:"Active AI",token_hash:hash()},{id:foreignClient,user_id:foreign,client_name:"Other revoked AI",token_hash:hash(),revoked_at:now}]);assert.ifError(c.error);
+  assert.ifError((await admin.from("mcpos_device_credentials").insert({device_id:revoked,token_hash:hash()})).error);
+  assert.ifError((await admin.from("mcpos_device_permissions").insert({device_id:revoked,capability:"desktop.status",enabled:true})).error);
+  assert.ifError((await admin.from("mcpos_device_audit").insert({user_id:user,device_id:revoked,event_type:"device.revoked",outcome:"success"})).error);
+  const cookies=new Map();const auth=createServerClient(db,publishable,{cookies:{getAll:()=>[...cookies].map(([name,value])=>({name,value})),setAll:entries=>entries.forEach(({name,value})=>cookies.set(name,value))}});
+  assert.ifError((await auth.auth.signInWithPassword({email,password})).error);
+  const cookie=[...cookies].map(([n,v])=>n+"="+v).join("; ");
+  const patch=(path,body,session=cookie,origin=base)=>fetch(base+path,{method:"PATCH",headers:{Cookie:session,Origin:origin,"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const get=async(path,key)=>{const r=await fetch(base+path,{headers:{Cookie:cookie}});assert.equal(r.status,200);return (await r.json())[key].map(x=>x.id)};
+  const remove={action:"remove_revoked"};
+  assert.equal((await patch("/api/devices/"+revoked,remove,"")).status,401);
+  assert.equal((await patch("/api/devices/"+revoked,remove,cookie,"https://wrong.invalid")).status,403);
+  assert.equal((await patch("/api/devices/"+active,remove)).status,404);
+  assert.equal((await patch("/api/devices/"+foreignDevice,remove)).status,404);
+  assert.ok((await get("/api/devices","devices")).includes(revoked));
+  assert.equal((await patch("/api/devices/"+revoked,remove)).status,200);
+  assert.equal((await patch("/api/devices/"+revoked,remove)).status,200);
+  assert.deepEqual(await get("/api/devices","devices"),[active]);
+  assert.equal((await patch("/api/mcp/clients",{...remove,client_id:activeClient})).status,404);
+  assert.equal((await patch("/api/mcp/clients",{...remove,client_id:foreignClient})).status,404);
+  assert.ok((await get("/api/mcp/clients","clients")).includes(revokedClient));
+  assert.equal((await patch("/api/mcp/clients",{...remove,client_id:revokedClient})).status,200);
+  assert.equal((await patch("/api/mcp/clients",{...remove,client_id:revokedClient})).status,200);
+  assert.deepEqual(await get("/api/mcp/clients","clients"),[activeClient]);
+  const audit=await admin.from("mcpos_device_audit").select("event_type,device_id").eq("user_id",user);
+  assert.ifError(audit.error);assert.equal(audit.data.filter(x=>x.event_type==="device.dashboard_removed").length,1);assert.equal(audit.data.filter(x=>x.event_type==="mcp.client.dashboard_removed").length,1);
+  assert.ok(audit.data.some(x=>x.event_type==="device.revoked"&&x.device_id===revoked));
+  const row=await admin.from("mcpos_devices").select("status,dashboard_removed_at").eq("id",revoked).single();assert.ifError(row.error);assert.equal(row.data.status,"revoked");assert.ok(row.data.dashboard_removed_at);
+  const credential=await admin.from("mcpos_device_credentials").select("revoked_at").eq("device_id",revoked).single();assert.ifError(credential.error);assert.ok(credential.data.revoked_at);
+  const perm=await admin.from("mcpos_device_permissions").select("enabled").eq("device_id",revoked).single();assert.ifError(perm.error);assert.equal(perm.data.enabled,false);
+ }finally{await admin.auth.admin.deleteUser(user);await admin.auth.admin.deleteUser(foreign);}
+});
