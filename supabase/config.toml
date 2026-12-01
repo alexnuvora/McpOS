@@ -28,3 +28,6 @@ additional_redirect_urls = ["http://127.0.0.1:3000/auth/recovery", "http://127.0
 
 [auth.email]
 enable_confirmations = true
+
+[functions.android-pairing-complete]
+verify_jwt = false
