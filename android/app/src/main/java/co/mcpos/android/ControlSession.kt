@@ -25,6 +25,10 @@ class ControlSession:Service(){
     private var deadline=0L
     private var share=false
     private var controls=false
+    private var auto=false
+    private var autoCapture=false
+    @Volatile private var lastOutcome="none"
+    @Volatile private var lastError="none"
     private var allowed=emptySet<String>()
     @Volatile private var executing=false
     private val notifications get()=getSystemService(NotificationManager::class.java)
@@ -32,7 +36,7 @@ class ControlSession:Service(){
     internal fun allowedPackage(pkg:String)=controls && pkg in allowed && !pkg.startsWith("com.android.") && !pkg.contains("launcher",ignoreCase=true) && !pkg.contains("permissioncontroller",ignoreCase=true) && !pkg.contains("packageinstaller",ignoreCase=true) && pkg!="android" && pkg!=packageName && pkg!="com.google.android.permissioncontroller" && pkg!="com.samsung.android.packageinstaller"
     internal fun captureValid()=active && current===this && SystemClock.elapsedRealtime()<deadline && notifications.areNotificationsEnabled() && !getSystemService(KeyguardManager::class.java).isDeviceLocked
     internal fun captureFinished(){executing=false}
-    internal fun status()=if(active) "Connected • background session active" else "Connection stopped"
+    internal fun status()=if(active) "Connected • "+(if(auto)"AUTO" else "MANUAL")+" • "+lastOutcome+(if(lastError!="none")" ("+lastError+")" else "") else "Connection stopped"
     private fun canControl()=controls && PhoneAccessibility.instance!=null && allowed.isNotEmpty()
     override fun onBind(intent:Intent?):IBinder?=null
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
@@ -44,8 +48,10 @@ class ControlSession:Service(){
         if(notifications.getNotificationChannel(CHANNEL)?.importance==NotificationManager.IMPORTANCE_NONE){stopSelf();return START_NOT_STICKY}
         val open=PendingIntent.getActivity(this,100,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop=PendingIntent.getService(this,101,Intent(this,ControlSession::class.java).setAction(STOP),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val notification=Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_manage).setContentTitle("McpOS connected")
-            .setContentText("Private session • expires in 30 minutes • stop any time").setContentIntent(open).setOngoing(true)
+        auto=intent?.getBooleanExtra("controls",false)==true&&intent.getBooleanExtra("auto",false)
+        autoCapture=auto&&intent?.getBooleanExtra("share",false)==true&&intent.getBooleanExtra("auto_capture",false)
+        val notification=Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_manage).setContentTitle(if(auto)"McpOS AUTO active" else "McpOS connected")
+            .setContentText(if(auto)"Selected apps only • 30 minutes • Stop to revoke" else "Private session • expires in 30 minutes • stop any time").setContentIntent(open).setOngoing(true)
             .addAction(Notification.Action.Builder(null,"Stop",stop).build()).build()
         try{if(Build.VERSION.SDK_INT>=34)startForeground(801,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) else startForeground(801,notification)}
         catch(_:Exception){stopSelf();return START_NOT_STICKY}
@@ -81,10 +87,17 @@ class ControlSession:Service(){
                                     val list=mutableListOf("desktop.status")
                                     if(share)list.add("screen.capture")
                                     if(ready)list.addAll(listOf("android.snapshot","android.tap","android.swipe","android.scroll","android.text","android.key","android.launch"))
-                                    send(req,d,JSONObject().put("platform","android").put("paired",true).put("connected",true).put("agent_version",BuildConfig.VERSION_NAME).put("execution_enabled",ready).put("allowed_packages",org.json.JSONArray(allowed)).put("supported_commands",org.json.JSONArray(list)))
+                                    send(req,d,JSONObject().put("platform","android").put("paired",true).put("connected",true).put("agent_version",BuildConfig.VERSION_NAME).put("execution_enabled",ready).put("approval_mode",if(auto)"auto_selected" else "manual").put("auto_app_screenshots",autoCapture).put("last_action_outcome",lastOutcome).put("last_action_error_code",lastError).put("allowed_packages",org.json.JSONArray(allowed)).put("supported_commands",org.json.JSONArray(list)))
                                 }
                             }else if(valid(req) && ((req.command=="screen.capture"&&share)||(ready&&req.payload.optBoolean("android")&&allowedPackage(req.payload.optString("package"))))){
-                                main.post{if(valid(req)&&pending==null){pending=req;notifyRequest(req)}}
+                                main.post{
+                                    if(valid(req)&&pending==null&&!executing){
+                                        pending=req
+                                        val automatically=AutoPolicy.approve(auto,req.command,req.payload.optBoolean("android"),allowedPackage(req.payload.optString("package")),req.payload.optString("action"))
+                                        if(automatically) approved(req.id,autoCapture,automatic=true)
+                                        else notifyRequest(req)
+                                    }
+                                }
                             }else if(active && authorize(req,d)){send(req,d,JSONObject(),"Unsupported or unavailable local permission.")}
                         }
                     }
@@ -110,9 +123,9 @@ class ControlSession:Service(){
         val d=credential?:return
         worker.execute{runCatching{if(authorize(r,d))send(r,d,JSONObject(),"The user denied the command.")}}
     }
-    internal fun approved(id:String,after:Boolean){
+    internal fun approved(id:String,after:Boolean,automatic:Boolean=false){
         val r=pending?.takeIf{it.id==id}?:return
-        if(!valid(r)||!allowedPackage(r.payload.optString("package"))){deny(id);return}
+        if(!valid(r)||!allowedPackage(r.payload.optString("package"))||(automatic&&!AutoPolicy.approve(auto,r.command,r.payload.optBoolean("android"),allowedPackage(r.payload.optString("package")),r.payload.optString("action")))){deny(id);return}
         pending=null;executing=true;notifications.cancel(802)
         val d=credential?:return
         worker.execute{
@@ -122,7 +135,7 @@ class ControlSession:Service(){
                 val access=PhoneAccessibility.instance
                 if(access==null){complete(r,JSONObject(),"Accessibility is not enabled.");return@postDelayed}
                 access.execute(this,r,after&&share&&r.payload.optBoolean("after")){result,error->complete(r,result,error)}
-            },850)
+            },if(automatic) 0L else 850L)
         }
     }
     internal fun takeCapture(id:String,consent:Intent,activity:Activity){
@@ -133,10 +146,19 @@ class ControlSession:Service(){
         runCatching{activity.startForegroundService(launch)}.onFailure{executing=false}
     }
     private fun complete(r:LocalRequest,result:JSONObject,error:String?){
+        lastOutcome=if(error==null)"completed" else "failed"
+        lastError=when {
+            error==null -> "none"
+            error.startsWith("The approved app is not active") -> "target_not_active_or_protected"
+            error.startsWith("Action was not performed") -> "action_not_dispatched"
+            error.startsWith("Accessibility") -> "accessibility_unavailable"
+            error.startsWith("Action timed out") -> "action_timeout"
+            else -> "action_rejected"
+        }
         val d=credential
         if(d==null||!active){executing=false;return}
         worker.execute{
-            runCatching{if(authorize(r,d))send(r,d,result,error)}
+            runCatching{if(authorize(r,d))send(r,d,result.put("approval_mode",if(auto)"auto_selected" else "manual"),error)}
             main.post{executing=false}
         }
     }
