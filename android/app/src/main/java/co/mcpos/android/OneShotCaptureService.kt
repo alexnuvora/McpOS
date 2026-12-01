@@ -40,7 +40,7 @@ class OneShotCaptureService : Service() {
     private val callback=object:MediaProjection.Callback(){
         override fun onStop(){ if(!frameTaken) finishFailure("System ended screen sharing.") }
     }
-    private fun valid()=!cancelled.get() && System.currentTimeMillis()<expiry && (!requireSession || (session!=null && ControlSession.current===session))
+    private fun valid()=!cancelled.get() && System.currentTimeMillis()<expiry && (!requireSession || (session?.captureValid()==true))
     override fun onBind(intent:Intent?):IBinder?=null
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
         if(intent?.action=="co.mcpos.android.STOP_CAPTURE"){
