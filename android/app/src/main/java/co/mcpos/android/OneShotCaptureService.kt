@@ -34,11 +34,13 @@ class OneShotCaptureService : Service() {
     private var expiry=0L
     private var device:DeviceCredential?=null
     private var frameTaken=false
+    private var requireSession=false
+    private var session:ControlSession?=null
     private val relay=Relay()
     private val callback=object:MediaProjection.Callback(){
         override fun onStop(){ if(!frameTaken) finishFailure("System ended screen sharing.") }
     }
-    private fun valid()=!cancelled.get() && System.currentTimeMillis()<expiry
+    private fun valid()=!cancelled.get() && System.currentTimeMillis()<expiry && (!requireSession || (session?.captureValid()==true))
     override fun onBind(intent:Intent?):IBinder?=null
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
         if(intent?.action=="co.mcpos.android.STOP_CAPTURE"){
@@ -55,6 +57,8 @@ class OneShotCaptureService : Service() {
         try {
             startForeground(701,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         }catch(_:Exception){stopSelf();return START_NOT_STICKY}
+        requireSession=intent?.getBooleanExtra("requires_session",false)==true
+        session=if(requireSession)ControlSession.current else null
         commandId=intent?.getStringExtra("command_id")
         expiry=intent?.getLongExtra("expires_at",0L)?:0L
         @Suppress("DEPRECATION")
@@ -143,6 +147,7 @@ class OneShotCaptureService : Service() {
     }
     override fun onDestroy(){
         cancelled.set(true);main.removeCallbacksAndMessages(null);cleanup()
+        session?.captureFinished()
         worker.shutdownNow()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()

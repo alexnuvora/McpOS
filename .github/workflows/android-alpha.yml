@@ -1,7 +1,7 @@
 name: Android Alpha CI
 on:
   push:
-    branches: ["feat/android-companion-alpha", "feat/android-consent-controls"]
+    branches: ["feat/android-companion-alpha", "feat/android-consent-controls", "feat/android-control-session"]
     paths: ["android/**", ".github/workflows/android-alpha.yml"]
   pull_request:
     paths: ["android/**", ".github/workflows/android-alpha.yml"]
@@ -38,7 +38,7 @@ jobs:
       - name: Prepare APK and checksum
         run: |
           mkdir -p artifact
-          cp app/build/outputs/apk/debug/app-debug.apk artifact/McpOS-Android-0.1.1-alpha-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk artifact/McpOS-Android-0.2.0-alpha-debug.apk
           cd artifact
           sha256sum *.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4

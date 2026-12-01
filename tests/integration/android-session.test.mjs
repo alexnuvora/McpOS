@@ -13,10 +13,10 @@ test("Android status and capture require a local session; Windows remains the de
  const uid=created.data.user.id, phone=randomUUID(), pc=randomUUID();
  const token="mcpos_"+randomBytes(32).toString("base64url"), deviceToken=randomBytes(32).toString("base64url");
  try{
-  assert.ifError((await admin.from("mcpos_mcp_clients").insert({user_id:uid,client_name:"Android CI",token_hash:hash(token),scopes:["workspace.read","desktop.status","screen.capture"]})).error);
+  assert.ifError((await admin.from("mcpos_mcp_clients").insert({user_id:uid,client_name:"Android CI",token_hash:hash(token),scopes:["workspace.read","desktop.status","screen.capture","screen.accessibility","input.pointer","input.keyboard"]})).error);
   assert.ifError((await admin.from("mcpos_devices").insert([{id:phone,user_id:uid,device_name:"Phone fixture",platform:"android",status:"online",last_seen_at:new Date().toISOString()},{id:pc,user_id:uid,device_name:"PC fixture",platform:"windows",status:"online",last_seen_at:new Date().toISOString()}])).error);
   assert.ifError((await admin.from("mcpos_device_credentials").insert({device_id:phone,token_hash:hash(deviceToken)})).error);
-  assert.ifError((await admin.from("mcpos_device_permissions").insert([{device_id:phone,capability:"desktop.status",enabled:false},{device_id:pc,capability:"desktop.status",enabled:true}])).error);
+  assert.ifError((await admin.from("mcpos_device_permissions").insert([{device_id:phone,capability:"desktop.status",enabled:false},{device_id:pc,capability:"desktop.status",enabled:true},...["screen.capture","screen.accessibility","input.pointer","input.keyboard","apps.launch"].map(capability=>({device_id:phone,capability,enabled:false}))])).error);
   async function call(name,args={}){
    const r=await fetch(base+"/api/mcp",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json",Accept:"application/json, text/event-stream","MCP-Protocol-Version":"2025-06-18"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name,arguments:args}})});
    assert.equal(r.status,200);const b=await r.json();assert.ok(b.result);return b.result;
@@ -37,6 +37,33 @@ test("Android status and capture require a local session; Windows remains the de
   assert.equal(rows.data.find(x=>x.id===JSON.parse(status.content[0].text).commandId).device_id,phone);
   assert.equal(rows.data.find(x=>x.id===JSON.parse(capture.content[0].text).commandId).device_id,phone);
   assert.equal(rows.data.find(x=>x.id===JSON.parse(defaultStatus.content[0].text).commandId).device_id,pc);
+  const pkg="com.example.testapp";
+  const action=(args)=>call("mcpos_android_action",{deviceId:phone,packageName:pkg,...args});
+  assert.equal((await action({action:"snapshot"})).isError,true);
+  await beat({android_status_enabled:true,android_capture_version:1,android_controls_enabled:true});
+  assert.equal((await action({action:"tap",x:0.4})).isError,true);
+  assert.equal((await action({action:"swipe",x:0.4,y:0.4,endX:0.6})).isError,true);
+  assert.equal((await action({action:"snapshot",deviceId:pc})).isError,true);
+  assert.equal((await action({action:"launch",packageName:"com.android.settings"})).isError,true);
+  const expected=[
+    [{action:"snapshot"},"desktop.accessibility"],
+    [{action:"tap",x:0.4,y:0.5,afterScreenshot:true},"input.pointer.click"],
+    [{action:"swipe",x:0.4,y:0.5,endX:0.6,endY:0.6},"input.pointer.scroll"],
+    [{action:"scroll",direction:"down"},"input.pointer.scroll"],
+    [{action:"text",text:"CI test"},"input.keyboard.type"],
+    [{action:"key",key:"back"},"input.keyboard.shortcut"],
+    [{action:"launch"},"desktop.launch"]
+  ];
+  for(const [args,command] of expected){
+    const res=await action(args);assert.notEqual(res.isError,true,JSON.stringify(res.content));
+    const id=JSON.parse(res.content[0].text).commandId;
+    const q=await admin.from("mcpos_device_commands").select("command,device_id,payload").eq("id",id).single();
+    assert.ifError(q.error);assert.equal(q.data.command,command);assert.equal(q.data.device_id,phone);
+    assert.equal(q.data.payload.android,true);assert.equal(q.data.payload.package,pkg);
+    assert.equal(q.data.payload.after,args.afterScreenshot===true);
+  }
+  await beat({android_status_enabled:true,android_capture_version:0,android_controls_enabled:false});
+  assert.equal((await action({action:"snapshot"})).isError,true);
   await beat({android_status_enabled:false});
   assert.equal((await call("mcpos_request_desktop_status",{deviceId:phone})).isError,true);
   const p=await admin.from("mcpos_device_permissions").select("enabled").eq("device_id",phone).eq("capability","desktop.status").single();
