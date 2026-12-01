@@ -48,8 +48,8 @@ class ControlSession:Service(){
         if(notifications.getNotificationChannel(CHANNEL)?.importance==NotificationManager.IMPORTANCE_NONE){stopSelf();return START_NOT_STICKY}
         val open=PendingIntent.getActivity(this,100,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop=PendingIntent.getService(this,101,Intent(this,ControlSession::class.java).setAction(STOP),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        auto=intent?.getBooleanExtra("controls",false)==true&&intent.getBooleanExtra("auto",false)
-        autoCapture=auto&&intent?.getBooleanExtra("share",false)==true&&intent.getBooleanExtra("auto_capture",false)
+        auto=intent?.getBooleanExtra("controls",false)==true&&intent?.getBooleanExtra("auto",false)==true
+        autoCapture=auto&&intent?.getBooleanExtra("share",false)==true&&intent?.getBooleanExtra("auto_capture",false)==true
         val notification=Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_manage).setContentTitle(if(auto)"McpOS AUTO active" else "McpOS connected")
             .setContentText(if(auto)"Selected apps only • 30 minutes • Stop to revoke" else "Private session • expires in 30 minutes • stop any time").setContentIntent(open).setOngoing(true)
             .addAction(Notification.Action.Builder(null,"Stop",stop).build()).build()
@@ -134,7 +134,7 @@ class ControlSession:Service(){
                 if(!authorized||!valid(r)){executing=false;return@postDelayed}
                 val access=PhoneAccessibility.instance
                 if(access==null){complete(r,JSONObject(),"Accessibility is not enabled.");return@postDelayed}
-                access.execute(this,r,after&&share&&r.payload.optBoolean("after")){result,error->complete(r,result,error)}
+                access.execute(this,r,after&&share&&r.payload.optBoolean("after")){result,error->complete(r,result.put("approval_mode",if(automatic)"auto_selected" else "manual"),error)}
             },if(automatic) 0L else 850L)
         }
     }
@@ -158,7 +158,7 @@ class ControlSession:Service(){
         val d=credential
         if(d==null||!active){executing=false;return}
         worker.execute{
-            runCatching{if(authorize(r,d))send(r,d,result.put("approval_mode",if(auto)"auto_selected" else "manual"),error)}
+            runCatching{if(authorize(r,d))send(r,d,result,error)}
             main.post{executing=false}
         }
     }
