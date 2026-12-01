@@ -3,7 +3,7 @@ package co.mcpos.android
 /** Deliberately narrow: local app selection and an explicit Auto session are both required. */
 internal object AutoPolicy {
     private val actions=mapOf(
-        "snapshot" to "desktop.accessibility",
+        "observe" to "desktop.accessibility", "visual_batch" to "input.pointer.scroll", "snapshot" to "desktop.accessibility",
         "tap" to "input.pointer.click",
         "swipe" to "input.pointer.scroll",
         "drag" to "input.pointer.scroll",
