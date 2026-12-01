@@ -24,17 +24,17 @@ class MainActivity : Activity() {
     private val relay = Relay()
     private val generation = AtomicLong(0)
     @Volatile private var session = false
-    @Volatile private var foreground = false
+    @Volatile private var activityForeground = false
     @Volatile private var credential: DeviceCredential? = null
     private val poll = object : Runnable {
         override fun run() {
-            if (!session || !foreground) return
+            if (!session || !activityForeground) return
             val epoch = generation.get()
             val device = credential ?: return
             worker.execute {
                 var message = "Connected • status only"
                 try {
-                    fun active() = session && foreground && generation.get() == epoch
+                    fun active() = session && activityForeground && generation.get() == epoch
                     if (!active()) return@execute
                     val beat = relay.call("device-heartbeat", token=device.token)
                     check(beat.optString("device_id") == device.id)
@@ -61,9 +61,9 @@ class MainActivity : Activity() {
                     if (e.status == 401) { session=false; generation.incrementAndGet() }
                 } catch (_: Exception) { message = "Connection unavailable. Check network." }
                 handler.post {
-                    if (!isDestroyed && foreground && generation.get() == epoch && session) {
+                    if (!isDestroyed && activityForeground && generation.get() == epoch && session) {
                         status.text = message; handler.postDelayed(this,5000)
-                    } else if (!isDestroyed && foreground && !session) { render(); status.text = message }
+                    } else if (!isDestroyed && activityForeground && !session) { render(); status.text = message }
                 }
             }
         }
@@ -78,7 +78,7 @@ class MainActivity : Activity() {
         status=TextView(this).apply { textSize=18f; setTextColor(Color.WHITE); setPadding(0,24,0,24) }; root.addView(status)
         code=EditText(this).apply { hint="Android pairing code"; inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS; isSingleLine=true; setTextColor(Color.WHITE); setHintTextColor(Color.LTGRAY) }; root.addView(code)
         pairButton=Button(this).apply { text="Pair Android device"; setOnClickListener { pair() } }; root.addView(pairButton)
-        startButton=Button(this).apply { text="Start foreground connection"; setOnClickListener { if (credential != null && foreground && !session) { generation.incrementAndGet(); session=true; render(); handler.post(poll) } } }; root.addView(startButton)
+        startButton=Button(this).apply { text="Start foreground connection"; setOnClickListener { if (credential != null && activityForeground && !session) { generation.incrementAndGet(); session=true; render(); handler.post(poll) } } }; root.addView(startButton)
         stopButton=Button(this).apply { text="Stop connection"; setOnClickListener { stopSession(); render() } }; root.addView(stopButton)
         forgetButton=Button(this).apply { text="Forget local pairing"; setOnClickListener { stopSession(); credential=null; vault.clear(); render() } }; root.addView(forgetButton)
         setContentView(ScrollView(this).apply { addView(root) }); render()
@@ -86,7 +86,7 @@ class MainActivity : Activity() {
     private fun render() {
         val paired = credential != null
         status.text = if (session) "Connecting…" else if (paired) "Paired • connection stopped" else "Not paired"
-        code.isEnabled=!paired; pairButton.isEnabled=!paired && foreground; startButton.isEnabled=paired && !session && foreground
+        code.isEnabled=!paired; pairButton.isEnabled=!paired && activityForeground; startButton.isEnabled=paired && !session && activityForeground
         stopButton.isEnabled=session; forgetButton.isEnabled=paired && !session
     }
     private fun pair() {
@@ -102,7 +102,7 @@ class MainActivity : Activity() {
         }
     }
     private fun stopSession() { session=false; generation.incrementAndGet(); handler.removeCallbacks(poll) }
-    override fun onResume() { super.onResume(); foreground=true; render() }
-    override fun onPause() { foreground=false; stopSession(); render(); super.onPause() }
+    override fun onResume() { super.onResume(); activityForeground=true; render() }
+    override fun onPause() { activityForeground=false; stopSession(); render(); super.onPause() }
     override fun onDestroy() { stopSession(); worker.shutdownNow(); super.onDestroy() }
 }
