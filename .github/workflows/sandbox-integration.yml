@@ -72,6 +72,7 @@ jobs:
           done
           curl --fail --silent "$MCPOS_TEST_APP_URL/api/health" >/dev/null
           node --test tests/integration/billing-webhook.test.mjs
+          node --test tests/integration/android-session.test.mjs
       - name: Run command entitlement HTTP tests with enforcement enabled
         env:
           MCPOS_ENFORCE_SUBSCRIPTIONS: "true"

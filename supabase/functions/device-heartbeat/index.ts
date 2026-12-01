@@ -29,15 +29,32 @@ Deno.serve(async request => {
   if (!lookup.ok) return reply({ error: "Unable to verify device." }, 503);
   const credential = (await lookup.json())[0];
   if (!credential || credential.revoked_at) return reply({ error: "Device credential revoked or unknown." }, 401);
-  const deviceLookup = await fetch(url + "/rest/v1/mcpos_devices?select=id,status&id=eq." + credential.device_id + "&limit=1", { headers });
+  const deviceLookup = await fetch(url + "/rest/v1/mcpos_devices?select=id,status,platform&id=eq." + credential.device_id + "&limit=1", { headers });
   if (!deviceLookup.ok) return reply({ error: "Unable to verify device status." }, 503);
   const deviceRows = await deviceLookup.json();
   if (!deviceRows[0] || deviceRows[0].status === "revoked") return reply({ error: "Device has been revoked." }, 401);
+  const android = deviceRows[0].platform === "android";
+  const body = android ? await request.json().catch(() => ({})) : {};
+  const localStatus = body?.android_status_enabled;
+  if (android && typeof localStatus === "boolean") {
+    const permission = await fetch(url + "/rest/v1/mcpos_device_permissions?device_id=eq." + credential.device_id + "&capability=eq.desktop.status", {
+      method: "PATCH", headers: { ...headers, Prefer: "return=minimal" },
+      body: JSON.stringify({ enabled: localStatus, updated_at: new Date().toISOString() }),
+    });
+    if (!permission.ok) return reply({error:"Could not synchronize local status permission."},503);
+    if (!localStatus) {
+      const offline = await fetch(url + "/rest/v1/mcpos_devices?id=eq." + credential.device_id + "&status=neq.revoked", {
+        method:"PATCH", headers:{...headers,Prefer:"return=minimal"},
+        body:JSON.stringify({status:"offline",last_seen_at:null}),
+      });
+      return offline.ok ? reply({ok:true,device_id:credential.device_id}) : reply({error:"Could not end session."},503);
+    }
+  }
   const now = new Date().toISOString();
   const [deviceUpdate, credentialUpdate] = await Promise.all([
     fetch(url + "/rest/v1/mcpos_devices?id=eq." + credential.device_id + "&status=neq.revoked", {
       method: "PATCH", headers: { ...headers, Prefer: "return=minimal" },
-      body: JSON.stringify({ status: "online", last_seen_at: now, relay_version: request.headers.get("x-mcpos-relay-version") === "4" ? 4 : request.headers.get("x-mcpos-relay-version") === "3" ? 3 : 1 }),
+      body: JSON.stringify({ status: "online", last_seen_at: now, relay_version: android ? (body?.android_capture_version === 1 && localStatus === true ? 3 : 1) : request.headers.get("x-mcpos-relay-version") === "4" ? 4 : request.headers.get("x-mcpos-relay-version") === "3" ? 3 : 1 }),
     }),
     fetch(url + "/rest/v1/mcpos_device_credentials?id=eq." + credential.id + "&revoked_at=is.null", {
       method: "PATCH", headers: { ...headers, Prefer: "return=minimal" },
