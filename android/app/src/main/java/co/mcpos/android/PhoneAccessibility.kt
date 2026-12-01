@@ -86,7 +86,7 @@ class PhoneAccessibility: AccessibilityService() {
         val b=bounds(root)
         return JSONObject().put("platform","android").put("package",root.packageName?.toString()).put("bounds",JSONArray(listOf(b.left,b.top,b.right,b.bottom))).put("elements",items)
     }
-    private fun gesture(root:AccessibilityNodeInfo,p:JSONObject,swipe:Boolean,callback:(Boolean)->Unit){
+    private fun gesture(root:AccessibilityNodeInfo,p:JSONObject,swipe:Boolean,callback:(Boolean)->Unit,stillAllowed:()->Boolean={true}){
         val b=bounds(root)
         fun point(k:String,l:String):Pair<Float,Float>?{
             val x=p.optDouble(k,Double.NaN);val y=p.optDouble(l,Double.NaN)
@@ -104,7 +104,33 @@ class PhoneAccessibility: AccessibilityService() {
             if(ws.any{it.id!=target.id&&it.layer>target.layer&&Rect.intersects(area,Rect().also{b->it.getBoundsInScreen(b)})}){callback(false);return}
         }finally{ws.forEach{it.recycle()}}
         val path=Path().apply{moveTo(start.first,start.second);if(swipe)lineTo(end.first,end.second)}
-        val duration=if(swipe)p.optLong("durationMs",350).coerceIn(150L,1000L) else 75L
+        // Drag uses a slower, continuous touch path (no lifting between start and destination).
+        val duration=if(p.optString("action")=="drag")p.optLong("durationMs",900).coerceIn(400L,1800L)
+            else if(swipe)p.optLong("durationMs",350).coerceIn(150L,1000L) else 75L
+        if(!stillAllowed()){callback(false);return}
+        // Hold down before dragging, then continue the same touch without lifting.
+        if(p.optString("action")=="drag"){
+            val holdPath=Path().apply{moveTo(start.first,start.second)}
+            val hold=GestureDescription.StrokeDescription(holdPath,0,180,true)
+            val g=GestureDescription.Builder().addStroke(hold).build()
+            val accepted=dispatchGesture(g,object:GestureResultCallback(){
+                override fun onCompleted(gestureDescription:GestureDescription){
+                    try{
+                        val permitted=stillAllowed()
+                        val movement=if(permitted)path else holdPath
+                        val continuation=hold.continueStroke(movement,0,if(permitted)duration else 1L,false)
+                        val sent=dispatchGesture(GestureDescription.Builder().addStroke(continuation).build(),object:GestureResultCallback(){
+                            override fun onCompleted(gestureDescription:GestureDescription){callback(permitted)}
+                            override fun onCancelled(gestureDescription:GestureDescription){callback(false)}
+                        },main)
+                        if(!sent)callback(false)
+                    }catch(_:Exception){callback(false)}
+                }
+                override fun onCancelled(gestureDescription:GestureDescription){callback(false)}
+            },main)
+            if(!accepted)callback(false)
+            return
+        }
         val g=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path,0,duration)).build()
         val ok=dispatchGesture(g,object:GestureResultCallback(){
             override fun onCompleted(gestureDescription:GestureDescription){callback(true)}
@@ -119,6 +145,52 @@ class PhoneAccessibility: AccessibilityService() {
         if(!s.valid(r)||!s.allowedPackage(pkg)||instance!==this){finish(error="Local permission unavailable.");return}
         val p=r.payload
         val action=p.optString("action")
+        if(action=="batch"&&r.command=="input.pointer.scroll"){
+            val steps=p.optJSONArray("steps")
+            if(steps==null||steps.length() !in 1..6){finish(error="Invalid batch length.");return}
+            val parsed=(0 until steps.length()).mapNotNull{steps.optJSONObject(it)}
+            fun coord(step:JSONObject,k:String)=step.optDouble(k,Double.NaN).let{it.isFinite()&&it in 0.03..0.97}
+            if(parsed.size!=steps.length()||parsed.any{step->
+                val a=step.optString("action")
+                a !in setOf("tap","swipe","drag","scroll") ||
+                if(a=="scroll")step.optString("direction") !in setOf("up","down")
+                else !coord(step,"x")||!coord(step,"y")||(a!="tap"&&(!coord(step,"endX")||!coord(step,"endY")))
+            }){finish(error="Invalid batch step.");return}
+            val results=JSONArray()
+            fun endBatch(ok:Boolean,reason:String?=null,last:JSONObject?=null){
+                val out=JSONObject().put("platform","android").put("package",pkg).put("action","batch")
+                    .put("completed",ok).put("steps_completed",results.length()).put("step_count",parsed.size).put("steps",results)
+                if(reason!=null)out.put("stopped_reason",reason)
+                if(last!=null)for(k in listOf("image_base64","mime_type","width","height","screenshot"))if(last.has(k))out.put(k,last.get(k))
+                finish(out)
+            }
+            val initial=rootFor(s,r)?:run{finish(error="The approved app is not active, is sensitive, or could not be inspected.");return}
+            val originalWindow=initial.windowId
+            val originalBounds=bounds(initial);initial.recycle()
+            fun next(i:Int){
+                if(once.get())return
+                if(!s.valid(r)){endBatch(false,"Session ended or command expired.");return}
+                s.reauthorizeStep(r){authorized->
+                    if(!authorized||once.get()){endBatch(false,"Authorization ended.");return@reauthorizeStep}
+                    val current=rootFor(s,r)
+                    val unchanged=current!=null&&current.windowId==originalWindow&&bounds(current)==originalBounds
+                    current?.recycle()
+                    if(!unchanged){endBatch(false,"Target window changed or is protected.");return@reauthorizeStep}
+                    val step=parsed[i]
+                    val actionName=step.optString("action")
+                    val payload=JSONObject(step.toString()).put("android",true).put("package",pkg)
+                    val sub=LocalRequest(r.id,if(actionName=="tap")"input.pointer.click" else "input.pointer.scroll",payload,r.expiry)
+                    execute(s,sub,after&&i==parsed.lastIndex){value,error->
+                        if(error!=null){endBatch(false,error);return@execute}
+                        results.put(JSONObject().put("index",i).put("action",actionName).put("dispatched",value.optBoolean("dispatched")))
+                        if(i==parsed.lastIndex)endBatch(true,last=value)
+                        else main.postDelayed({next(i+1)},200)
+                    }
+                }
+            }
+            next(0)
+            return
+        }
         fun result(ok:Boolean){
             if(!ok){finish(error="Action was not performed.");return}
             val value=JSONObject().put("platform","android").put("package",pkg).put("action",action).put("dispatched",true)
@@ -162,7 +234,7 @@ class PhoneAccessibility: AccessibilityService() {
                     })
                     main.postDelayed({finish(value.put("screenshot","Timed out"))},3500)
                 }catch(_:Exception){finish(value.put("screenshot","Unavailable"))}
-            },650)
+            },350)
         }
         if(action=="launch"&&r.command=="desktop.launch"){
             try{
@@ -182,7 +254,16 @@ class PhoneAccessibility: AccessibilityService() {
             when {
                 action=="snapshot"&&r.command=="desktop.accessibility" -> finish(snapshot(root))
                 action=="tap"&&r.command=="input.pointer.click" -> gesture(root,p,false,::result)
-                action=="swipe"&&r.command=="input.pointer.scroll" -> gesture(root,p,true,::result)
+                (action=="swipe"||action=="drag")&&r.command=="input.pointer.scroll" -> {
+                    val windowId=root.windowId
+                    val originalBounds=bounds(root)
+                    gesture(root,p,true,::result){
+                        val fresh=rootFor(s,r)
+                        val ok=fresh!=null&&fresh.windowId==windowId&&bounds(fresh)==originalBounds
+                        fresh?.recycle()
+                        ok
+                    }
+                }
                 action=="scroll"&&r.command=="input.pointer.scroll" -> {
                     val focus=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                     fun find(n:AccessibilityNodeInfo,depth:Int):AccessibilityNodeInfo?{
@@ -199,7 +280,12 @@ class PhoneAccessibility: AccessibilityService() {
                     val node=find(root,0)
                     val id=if(p.optString("direction")=="up")AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
                     val ok=try{node?.performAction(id)==true}finally{node?.recycle()}
-                    result(ok)
+                    if(ok)result(true)
+                    else if(p.optBoolean("gestureFallback")){
+                        val down=p.optString("direction")=="down"
+                        val fallback=JSONObject().put("x",0.5).put("y",if(down)0.72 else 0.28).put("endX",0.5).put("endY",if(down)0.28 else 0.72).put("durationMs",450)
+                        gesture(root,fallback,true,::result)
+                    }else result(false)
                 }
                 action=="text"&&r.command=="input.keyboard.type" -> {
                     val text=p.optString("text")

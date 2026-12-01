@@ -6,6 +6,8 @@ internal object AutoPolicy {
         "snapshot" to "desktop.accessibility",
         "tap" to "input.pointer.click",
         "swipe" to "input.pointer.scroll",
+        "drag" to "input.pointer.scroll",
+        "batch" to "input.pointer.scroll",
         "scroll" to "input.pointer.scroll",
         "launch" to "desktop.launch"
     )

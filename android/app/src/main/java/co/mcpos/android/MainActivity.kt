@@ -78,7 +78,7 @@ class MainActivity:Activity(){
         fun launch(){runCatching{startForegroundService(i)}.onFailure{status.text="Unable to start the session."}}
         if(automatic){
             AlertDialog.Builder(this).setTitle("Start scoped Auto session?")
-                .setMessage("For the next 30 minutes, McpOS can launch and inspect selected apps, tap, swipe and scroll without individual approval. Text entry and keyboard actions still require manual approval. Whole-screen capture always requires Android consent.\n\nSelected apps:\n"+selected.sorted().joinToString("\n")+"\n\nAutomatic app screenshots: "+if(automaticCapture)"ON — only the approved app window" else "OFF")
+                .setMessage("For the next 30 minutes, McpOS can launch and inspect selected apps, tap, swipe, drag, scroll and execute batches of up to six pointer actions without individual approval. Text entry and keyboard actions still require manual approval. Whole-screen capture always requires Android consent.\n\nSelected apps:\n"+selected.sorted().joinToString("\n")+"\n\nAutomatic app screenshots: "+if(automaticCapture)"ON — only the approved app window" else "OFF")
                 .setPositiveButton("Start Auto session"){_,_->launch()}.setNegativeButton("Cancel",null).show()
         }else launch()
     }
