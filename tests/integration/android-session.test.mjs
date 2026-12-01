@@ -62,6 +62,24 @@ test("Android status and capture require a local session; Windows remains the de
     assert.equal(q.data.payload.android,true);assert.equal(q.data.payload.package,pkg);
     assert.equal(q.data.payload.after,args.afterScreenshot===true);
   }
+  const drag={action:"drag",x:0.4,y:0.5,endX:0.6,endY:0.6,durationMs:900};
+  const batch={action:"batch",steps:[{action:"tap",x:0.4,y:0.5},drag,{action:"scroll",direction:"down",gestureFallback:true}],afterScreenshot:true};
+  assert.equal((await action(drag)).isError,true);
+  assert.equal((await action(batch)).isError,true);
+  await beat({android_status_enabled:true,android_capture_version:1,android_controls_enabled:true,android_control_version:2});
+  const version=await admin.from("mcpos_devices").select("relay_version").eq("id",phone).single();assert.ifError(version.error);assert.equal(version.data.relay_version,5);
+  for(const args of [drag,batch,{action:"scroll",direction:"down",gestureFallback:true}]){
+    const res=await action(args);assert.notEqual(res.isError,true,JSON.stringify(res.content));
+    const id=JSON.parse(res.content[0].text).commandId;
+    const q=await admin.from("mcpos_device_commands").select("command,device_id,payload").eq("id",id).single();
+    assert.ifError(q.error);assert.equal(q.data.command,"input.pointer.scroll");assert.equal(q.data.device_id,phone);assert.equal(q.data.payload.action,args.action);
+    if(args.steps)assert.deepEqual(q.data.payload.steps,args.steps);
+  }
+  for(const args of [{action:"drag",x:0.5,y:0.5},{...drag,durationMs:200},{action:"batch",steps:[{action:"tap",x:0.5}]},{action:"batch",steps:[]},{action:"batch",steps:Array(7).fill(drag)},{action:"batch",steps:[{action:"text",text:"no"}]},{...batch,deviceId:pc}]){
+    assert.equal((await action(args)).isError,true,JSON.stringify(args));
+  }
+  await beat({android_status_enabled:true,android_capture_version:0,android_controls_enabled:true,android_control_version:2});
+  assert.equal((await action(batch)).isError,true);
   await beat({android_status_enabled:true,android_capture_version:0,android_controls_enabled:false});
   assert.equal((await action({action:"snapshot"})).isError,true);
   await beat({android_status_enabled:false});
