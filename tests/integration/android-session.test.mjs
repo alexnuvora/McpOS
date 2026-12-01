@@ -1,0 +1,45 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createClient } from "@supabase/supabase-js";
+const base=process.env.MCPOS_TEST_APP_URL, db=process.env.MCPOS_TEST_SUPABASE_URL, key=process.env.MCPOS_TEST_SERVICE_ROLE_KEY;
+for(const v of [base,db]){const u=new URL(v);assert.equal(u.hostname,"127.0.0.1");assert.equal(u.protocol,"http:");}
+assert.equal(process.env.MCPOS_ENFORCE_SUBSCRIPTIONS,"false");
+const admin=createClient(db,key,{auth:{persistSession:false,autoRefreshToken:false}});
+const hash=t=>createHash("sha256").update(t).digest("hex");
+test("Android status and capture require a local session; Windows remains the default",async()=>{
+ const created=await admin.auth.admin.createUser({email:"billing-ci@example.invalid",password:"fixture-"+randomUUID(),email_confirm:true});
+ assert.ifError(created.error);
+ const uid=created.data.user.id, phone=randomUUID(), pc=randomUUID();
+ const token="mcpos_"+randomBytes(32).toString("base64url"), deviceToken=randomBytes(32).toString("base64url");
+ try{
+  assert.ifError((await admin.from("mcpos_mcp_clients").insert({user_id:uid,client_name:"Android CI",token_hash:hash(token),scopes:["workspace.read","desktop.status","screen.capture"]})).error);
+  assert.ifError((await admin.from("mcpos_devices").insert([{id:phone,user_id:uid,device_name:"Phone fixture",platform:"android",status:"online",last_seen_at:new Date().toISOString()},{id:pc,user_id:uid,device_name:"PC fixture",platform:"windows",status:"online",last_seen_at:new Date().toISOString()}])).error);
+  assert.ifError((await admin.from("mcpos_device_credentials").insert({device_id:phone,token_hash:hash(deviceToken)})).error);
+  assert.ifError((await admin.from("mcpos_device_permissions").insert([{device_id:phone,capability:"desktop.status",enabled:false},{device_id:pc,capability:"desktop.status",enabled:true}])).error);
+  async function call(name,args={}){
+   const r=await fetch(base+"/api/mcp",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json",Accept:"application/json, text/event-stream","MCP-Protocol-Version":"2025-06-18"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name,arguments:args}})});
+   assert.equal(r.status,200);const b=await r.json();assert.ok(b.result);return b.result;
+  }
+  async function beat(body){
+   const r=await fetch(db+"/functions/v1/device-heartbeat",{method:"POST",headers:{apikey:key,Authorization:"Bearer "+deviceToken,"Content-Type":"application/json"},body:JSON.stringify(body)});
+   assert.equal(r.status,200);assert.equal((await r.json()).device_id,phone);
+  }
+  assert.equal((await call("mcpos_request_desktop_status",{deviceId:phone})).isError,true);
+  assert.equal((await call("mcpos_capture_screen",{deviceId:phone})).isError,true);
+  await beat({android_status_enabled:true,android_capture_version:1});
+  const status=await call("mcpos_request_desktop_status",{deviceId:phone});assert.notEqual(status.isError,true);
+  const capture=await call("mcpos_capture_screen",{deviceId:phone});assert.notEqual(capture.isError,true);
+  assert.equal((await call("mcpos_capture_screen",{deviceId:phone,displayId:0})).isError,true);
+  const defaultStatus=await call("mcpos_request_desktop_status");assert.notEqual(defaultStatus.isError,true);
+  const rows=await admin.from("mcpos_device_commands").select("id,device_id,command").eq("user_id",uid);
+  assert.ifError(rows.error);assert.equal(rows.data.length,3);
+  assert.equal(rows.data.find(x=>x.id===JSON.parse(status.content[0].text).commandId).device_id,phone);
+  assert.equal(rows.data.find(x=>x.id===JSON.parse(capture.content[0].text).commandId).device_id,phone);
+  assert.equal(rows.data.find(x=>x.id===JSON.parse(defaultStatus.content[0].text).commandId).device_id,pc);
+  await beat({android_status_enabled:false});
+  assert.equal((await call("mcpos_request_desktop_status",{deviceId:phone})).isError,true);
+  const p=await admin.from("mcpos_device_permissions").select("enabled").eq("device_id",phone).eq("capability","desktop.status").single();
+  assert.ifError(p.error);assert.equal(p.data.enabled,false);
+ }finally{await admin.auth.admin.deleteUser(uid);}
+});
