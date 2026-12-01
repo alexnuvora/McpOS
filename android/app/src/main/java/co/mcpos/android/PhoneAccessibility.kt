@@ -188,7 +188,7 @@ class PhoneAccessibility: AccessibilityService() {
         if((guarded||action=="batch")&&r.command=="input.pointer.scroll"){
             if(guarded&&(!after||Build.VERSION.SDK_INT<34)){finish(error="Visual verification requires Android 14+ and approved app screenshot sharing.");return}
             val steps=p.optJSONArray("steps")
-            if(steps==null||steps.length() !in 1..6){finish(error="Invalid batch length.");return}
+            if(steps==null||steps.length() !in 1..(if(guarded)30 else 6)){finish(error="Invalid batch length.");return}
             val parsed=(0 until steps.length()).mapNotNull{steps.optJSONObject(it)}
             fun coord(step:JSONObject,k:String)=step.optDouble(k,Double.NaN).let{it.isFinite()&&it in 0.03..0.97}
             if(parsed.size!=steps.length()||parsed.any{step->
@@ -202,12 +202,14 @@ class PhoneAccessibility: AccessibilityService() {
                 v==null||!VisualFeedback.validRegion(v.optDouble("left"),v.optDouble("top"),v.optDouble("right"),v.optDouble("bottom"),v.optDouble("minChanged",0.12))
             }){finish(error="Each visual step needs a valid verification region.");return}
             val results=JSONArray()
+            val batchStarted=android.os.SystemClock.elapsedRealtime()
             var verifiedCount=0
             var dispatchedCount=0
             fun endBatch(ok:Boolean,reason:String?=null,last:JSONObject?=null){
                 val out=JSONObject().put("platform","android").put("package",pkg).put("action",action)
                     .put("completed",ok).put("steps_completed",if(guarded)verifiedCount else results.length()).put("steps_dispatched",dispatchedCount)
                     .put("visual_verification",guarded).put("steps_verified",verifiedCount).put("step_count",parsed.size).put("steps",results)
+                    .put("elapsed_ms",android.os.SystemClock.elapsedRealtime()-batchStarted)
                 if(reason!=null)out.put("stopped_reason",reason)
                 if(last!=null)for(k in listOf("image_base64","mime_type","width","height","screenshot"))if(last.has(k))out.put(k,last.get(k))
                 finish(out)
@@ -218,12 +220,13 @@ class PhoneAccessibility: AccessibilityService() {
             fun next(i:Int){
                 if(once.get())return
                 if(!s.valid(r)){endBatch(false,"Session ended or command expired.");return}
-                s.reauthorizeStep(r){authorized->
-                    if(!authorized||once.get()){endBatch(false,"Authorization ended.");return@reauthorizeStep}
+                fun authorizedStep(authorized:Boolean){
+                    if(!authorized||once.get()){endBatch(false,"Authorization ended.");return}
                     val current=rootFor(s,r)
                     val unchanged=current!=null&&current.windowId==originalWindow&&bounds(current)==originalBounds
                     current?.recycle()
-                    if(!unchanged){endBatch(false,"Target window changed or is protected.");return@reauthorizeStep}
+                    if(!unchanged){endBatch(false,"Target window changed or is protected.");return}
+                    val stepStarted=android.os.SystemClock.elapsedRealtime()
                     val step=parsed[i]
                     val actionName=step.optString("action")
                     val payload=JSONObject(step.toString()).put("android",true).put("package",pkg)
@@ -256,14 +259,14 @@ class PhoneAccessibility: AccessibilityService() {
                                     val fraction=VisualFeedback.changedFraction(before,pixels)
                                     item.put("changed_fraction",fraction)
                                     if(fraction>=region.optDouble("minChanged",0.12)){
-                                        item.put("verified",true);verifiedCount++
+                                        item.put("verified",true).put("elapsed_ms",android.os.SystemClock.elapsedRealtime()-stepStarted);verifiedCount++
                                         if(i==parsed.lastIndex)finishVisual(true)
                                         else main.postDelayed({next(i+1)},350)
                                     }else if(attempt<3&&s.valid(r))main.postDelayed({compare(attempt+1)},450)
                                     else{item.put("verified",false);finishVisual(false,"Expected region did not change sufficiently.")}
                                 }
                             }
-                            main.postDelayed({compare(1)},450)
+                            main.postDelayed({compare(1)},350)
                         }
                     }
                     if(guarded){
@@ -279,6 +282,9 @@ class PhoneAccessibility: AccessibilityService() {
                         }
                     }else perform()
                 }
+                // Guarded steps sample locally first, then reauthorize immediately before dispatch.
+                // Keep one fresh server authorization per move; never cache a permission grant.
+                if(guarded)authorizedStep(true) else s.reauthorizeStep(r,::authorizedStep)
             }
             next(0)
             return

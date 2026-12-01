@@ -95,6 +95,19 @@ test("Android status and capture require a local session; Windows remains the de
   for(const args of [{...observe,afterScreenshot:false},{...visualBatch,afterScreenshot:false},{...visualBatch,steps:[drag]},{...visualBatch,steps:[{...drag,verifyRegion:{...region,right:0.11}}]},{...visualBatch,steps:[{...drag,verifyRegion:{...region,minChanged:0}}]},{...visualBatch,action:"batch"},{...visualBatch,deviceId:pc}]){
     assert.equal((await action(args)).isError,true,JSON.stringify(args));
   }
+  const extended={...visualBatch,steps:Array(30).fill({...drag,durationMs:400,verifyRegion:region})};
+  assert.equal((await action(extended)).isError,true);
+  await beat({android_status_enabled:true,android_capture_version:1,android_controls_enabled:true,android_control_version:4});
+  const v7=await admin.from("mcpos_devices").select("relay_version").eq("id",phone).single();assert.ifError(v7.error);assert.equal(v7.data.relay_version,7);
+  const extendedResult=await action(extended);assert.notEqual(extendedResult.isError,true,JSON.stringify(extendedResult.content));
+  const extendedId=JSON.parse(extendedResult.content[0].text).commandId;
+  const extendedRow=await admin.from("mcpos_device_commands").select("payload").eq("id",extendedId).single();
+  assert.ifError(extendedRow.error);assert.deepEqual(extendedRow.data.payload.steps,extended.steps);
+  for(const args of [{...extended,steps:Array(31).fill(extended.steps[0])},{...extended,steps:[{...extended.steps[0],durationMs:250}]},{...extended,action:"batch",steps:Array(7).fill(drag)}]){
+    assert.equal((await action(args)).isError,true,JSON.stringify(args));
+  }
+  await beat({android_status_enabled:true,android_capture_version:0,android_controls_enabled:true,android_control_version:4});
+  assert.equal((await action(extended)).isError,true);
   await beat({android_status_enabled:true,android_capture_version:0,android_controls_enabled:true,android_control_version:3});
   assert.equal((await action(observe)).isError,true);
   assert.equal((await action(visualBatch)).isError,true);
