@@ -20,7 +20,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Local approval + explicit package boundary, never an unattended accessibility agent. */
+/** Explicit local session approval and active package boundary. */
 class PhoneAccessibility: AccessibilityService() {
     companion object {
         @Volatile internal var instance:PhoneAccessibility?=null
@@ -95,6 +95,14 @@ class PhoneAccessibility: AccessibilityService() {
         }
         val start=point("x","y")?:run{callback(false);return}
         val end=if(swipe)point("endX","endY")?:run{callback(false);return}else start
+        // Refuse gestures when another interactive window overlaps the path.
+        val area=Rect(minOf(start.first,end.first).toInt(),minOf(start.second,end.second).toInt(),maxOf(start.first,end.first).toInt()+1,maxOf(start.second,end.second).toInt()+1)
+        val ws=windows
+        try{
+            val target=ws.firstOrNull{it.id==root.windowId}
+            if(target==null||!target.isActive){callback(false);return}
+            if(ws.any{it.id!=target.id&&it.layer>target.layer&&Rect.intersects(area,Rect().also{b->it.getBoundsInScreen(b)})}){callback(false);return}
+        }finally{ws.forEach{it.recycle()}}
         val path=Path().apply{moveTo(start.first,start.second);if(swipe)lineTo(end.first,end.second)}
         val duration=if(swipe)p.optLong("durationMs",350).coerceIn(150L,1000L) else 75L
         val g=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path,0,duration)).build()
