@@ -189,7 +189,7 @@ function makeServer(client: McpClient) {
 
   server.registerTool("mcpos_android_action", {
     title: "Request an approved Android app action",
-    description: "Target one explicit paired Android device and a locally selected app package. The phone enforces its locally selected Manual or Auto mode. Snapshot visible UI, observe an active app without touching it, tap/swipe/drag or batch up to six same-app pointer actions, or visual_batch with a required changed-region test after each step. Visual verification detects pixel changes, not semantic success. in normalized app bounds (0.03–0.97), scroll, replace focused non-sensitive text, press Back/Enter, or launch/switch to an approved app. afterScreenshot requires local permission for one final app-window screenshot (Android 14+). Never use on password, payment, security or other sensitive screens.",
+    description: "Target one explicit paired Android device and a locally selected app package. The phone enforces its locally selected Manual or Auto mode. Snapshot visible UI, observe an active app without touching it, tap/swipe/drag or batch up to six same-app pointer actions, or visual_batch up to 30 steps on Android 0.2.4+ with a required changed-region test after each step. Drag duration must be 400–1800 ms. Visual verification detects pixel changes, not semantic success. in normalized app bounds (0.03–0.97), scroll, replace focused non-sensitive text, press Back/Enter, or launch/switch to an approved app. afterScreenshot requires local permission for one final app-window screenshot (Android 14+). Never use on password, payment, security or other sensitive screens.",
     annotations: {readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true},
     _meta:{securitySchemes:[{type:"oauth2",scopes:["workspace.read","screen.accessibility","input.pointer","input.keyboard","screen.capture"]}]},
     inputSchema:z.object({
@@ -200,7 +200,7 @@ function makeServer(client: McpClient) {
       endX:z.number().min(0.03).max(0.97).optional(),endY:z.number().min(0.03).max(0.97).optional(),
       durationMs:z.number().int().min(150).max(1800).optional(),
        gestureFallback:z.boolean().optional(),
-       steps:z.array(z.object({action:z.enum(["tap","swipe","drag","scroll"]),x:z.number().min(0.03).max(0.97).optional(),y:z.number().min(0.03).max(0.97).optional(),endX:z.number().min(0.03).max(0.97).optional(),endY:z.number().min(0.03).max(0.97).optional(),durationMs:z.number().int().min(150).max(1800).optional(),direction:z.enum(["up","down"]).optional(),gestureFallback:z.boolean().optional(),verifyRegion:z.object({left:z.number().min(0).max(1),top:z.number().min(0).max(1),right:z.number().min(0).max(1),bottom:z.number().min(0).max(1),minChanged:z.number().min(0.03).max(0.9).optional()}).optional()})).min(1).max(6).optional(),
+       steps:z.array(z.object({action:z.enum(["tap","swipe","drag","scroll"]),x:z.number().min(0.03).max(0.97).optional(),y:z.number().min(0.03).max(0.97).optional(),endX:z.number().min(0.03).max(0.97).optional(),endY:z.number().min(0.03).max(0.97).optional(),durationMs:z.number().int().min(150).max(1800).optional(),direction:z.enum(["up","down"]).optional(),gestureFallback:z.boolean().optional(),verifyRegion:z.object({left:z.number().min(0).max(1),top:z.number().min(0).max(1),right:z.number().min(0).max(1),bottom:z.number().min(0).max(1),minChanged:z.number().min(0.03).max(0.9).optional()}).optional()})).min(1).max(30).optional(),
       direction:z.enum(["up","down"]).optional(),text:z.string().min(1).max(200).optional(),
       key:z.enum(["back","enter"]).optional(),afterScreenshot:z.boolean().optional()
     }),
@@ -222,7 +222,8 @@ function makeServer(client: McpClient) {
     };
     const batched=action==="batch"||action==="visual_batch";
     const visual=action==="visual_batch"||action==="observe";
-    if(batched?(!args.steps||args.steps.some(step=>!pointerValid(step))):args.steps!==undefined)return denied("Provide one to six valid pointer steps only for a batch.");
+    if(batched?(!args.steps||args.steps.length>(action==="visual_batch"?30:6)):args.steps!==undefined)return denied("Provide 1–6 pointer steps for batch or 1–30 for visual_batch.");
+    if(batched&&args.steps?.some(step=>!pointerValid(step)))return denied("Invalid pointer step: check coordinates, scroll direction and gesture duration (drag 400–1800 ms; swipe 150–1000 ms).");
     if(visual&&afterScreenshot!==true)return denied("Visual actions require afterScreenshot:true and locally approved app screenshot sharing.");
     if(action==="visual_batch"&&args.steps?.some(step=>!step.verifyRegion||step.verifyRegion.right-step.verifyRegion.left<0.02||step.verifyRegion.bottom-step.verifyRegion.top<0.02))return denied("Every visual step requires a valid region at least 2% wide and tall.");
     if(action==="batch"&&args.steps?.some(step=>step.verifyRegion))return denied("Use visual_batch for verification regions.");
@@ -237,6 +238,7 @@ function makeServer(client: McpClient) {
     const [device]=await response.json();
     if(!device||device.relay_version<4)return denied("No compatible Android control session is online.");
     if(visual&&device.relay_version<6)return denied("Android 0.2.3 alpha or later is required.");
+    if(action==="visual_batch"&&(args.steps?.length??0)>6&&device.relay_version<7)return denied("More than six visual steps require Android 0.2.4 alpha or later.");
     if((action==="drag"||action==="batch"||args.gestureFallback)&&device.relay_version<5)return denied("Android 0.2.2 alpha or later is required.");
     if(afterScreenshot){
       const screen=await supabaseRest(`mcpos_device_permissions?select=enabled&device_id=eq.${device.id}&capability=eq.screen.capture&limit=1`);
