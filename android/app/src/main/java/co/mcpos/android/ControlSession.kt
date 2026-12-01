@@ -23,6 +23,9 @@ class ControlSession:Service(){
     @Volatile private var active=false
     @Volatile private var credential:DeviceCredential?=null
     private var deadline=0L
+    private var lastHeartbeat=0L
+    private var lastReady:Boolean?=null
+    private var pollFailures=0
     private var share=false
     private var controls=false
     private var auto=false
@@ -76,8 +79,12 @@ class ControlSession:Service(){
                 try{
                     if(!active)return@execute
                     val ready=canControl() && !getSystemService(KeyguardManager::class.java).isDeviceLocked && notifications.getNotificationChannel(REQUEST_CHANNEL)?.importance!=NotificationManager.IMPORTANCE_NONE
-                    val beat=relay.call("device-heartbeat",JSONObject().put("android_status_enabled",true).put("android_capture_version",if(share)1 else 0).put("android_controls_enabled",ready),d.token)
-                    check(beat.optString("device_id")==d.id)
+                    val now=SystemClock.elapsedRealtime()
+                    if(lastReady!=ready||now-lastHeartbeat>=12000){
+                        val beat=relay.call("device-heartbeat",JSONObject().put("android_status_enabled",true).put("android_capture_version",if(share)1 else 0).put("android_controls_enabled",ready),d.token)
+                        check(beat.optString("device_id")==d.id)
+                        lastHeartbeat=now;lastReady=ready
+                    }
                     if(active && pending==null && !executing){
                         val q=relay.call("device-poll",token=d.token).optJSONObject("command")
                         if(q!=null){
@@ -86,7 +93,7 @@ class ControlSession:Service(){
                                 if(active && authorize(req,d)){
                                     val list=mutableListOf("desktop.status")
                                     if(share)list.add("screen.capture")
-                                    if(ready)list.addAll(listOf("android.snapshot","android.tap","android.swipe","android.scroll","android.text","android.key","android.launch"))
+                                    if(ready)list.addAll(listOf("android.snapshot","android.tap","android.swipe","android.scroll","android.drag","android.batch","android.text","android.key","android.launch"))
                                     send(req,d,JSONObject().put("platform","android").put("paired",true).put("connected",true).put("agent_version",BuildConfig.VERSION_NAME).put("execution_enabled",ready).put("approval_mode",if(auto)"auto_selected" else "manual").put("auto_app_screenshots",autoCapture).put("last_action_outcome",lastOutcome).put("last_action_error_code",lastError).put("allowed_packages",org.json.JSONArray(allowed)).put("supported_commands",org.json.JSONArray(list)))
                                 }
                             }else if(valid(req) && ((req.command=="screen.capture"&&share)||(ready&&req.payload.optBoolean("android")&&allowedPackage(req.payload.optString("package"))))){
@@ -101,8 +108,10 @@ class ControlSession:Service(){
                             }else if(active && authorize(req,d)){send(req,d,JSONObject(),"Unsupported or unavailable local permission.")}
                         }
                     }
-                }catch(e:RelayFailure){if(e.status==401)main.post{end()}}catch(_:Exception){}
-                main.post{if(active)main.postDelayed(this,3000)}
+                    pollFailures=0
+                }catch(e:RelayFailure){pollFailures=(pollFailures+1).coerceAtMost(4);if(e.status==401)main.post{end()}}catch(_:Exception){pollFailures=(pollFailures+1).coerceAtMost(4)}
+                val delay=if(pollFailures>0)minOf(10000L,1000L*(1L shl pollFailures)) else if(auto)750L else 2000L
+                main.post{if(active)main.postDelayed(this,delay)}
             }
         }
     }
@@ -112,6 +121,14 @@ class ControlSession:Service(){
             .setContentText("Review a requested action before it expires").setContentIntent(open).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build())
     }
     private fun authorize(r:LocalRequest,d:DeviceCredential)=valid(r)&&relay.call("device-poll",JSONObject().put("authorize_command_id",r.id),d.token).optBoolean("authorized")&&valid(r)
+    internal fun reauthorizeStep(r:LocalRequest,done:(Boolean)->Unit){
+        val d=credential
+        if(d==null||!valid(r)){done(false);return}
+        worker.execute{
+            val ok=runCatching{authorize(r,d)}.getOrDefault(false)
+            main.post{done(ok&&valid(r))}
+        }
+    }
     private fun send(r:LocalRequest,d:DeviceCredential,result:JSONObject,error:String?=null){
         val body=JSONObject().put("command_id",r.id).put("result",result)
         if(error!=null)body.put("error_message",error)
