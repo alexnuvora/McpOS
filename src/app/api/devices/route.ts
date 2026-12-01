@@ -8,9 +8,12 @@ export async function GET(request: NextRequest) {
   const result = await getDeviceAccount(request);
   if ("response" in result) return result.response;
   const { account } = result;
-  const response = await supabaseRest(
-    `mcpos_devices?select=id,device_name,platform,status,last_seen_at,paired_at,revoked_at&user_id=eq.${account.userId}&order=paired_at.desc`,
-  );
+  const listPath = `mcpos_devices?select=id,device_name,platform,status,last_seen_at,paired_at,revoked_at&user_id=eq.${account.userId}&order=paired_at.desc`;
+  let response = await supabaseRest(listPath + "&dashboard_removed_at=is.null");
+  if (!response.ok && (await response.clone().json().catch(() => null))?.code === "42703") {
+    // Keep pairing/listing available during a staged database rollout.
+    response = await supabaseRest(listPath);
+  }
   if (!response.ok) return NextResponse.json({ error: "Could not load paired devices." }, { status: 503 });
   const devices = await response.json() as Array<{
     id: string; device_name: string; platform: string; status: string;
