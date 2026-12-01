@@ -187,9 +187,10 @@ function makeServer(client: McpClient) {
     },
   );
 
+  const androidRegion=z.object({left:z.number().min(0).max(1),top:z.number().min(0).max(1),right:z.number().min(0).max(1),bottom:z.number().min(0).max(1),minChanged:z.number().min(0.03).max(0.9).optional(),beforeColor:z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),afterColor:z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),minColorMatch:z.number().min(0.1).max(1).optional(),colorTolerance:z.number().int().min(0).max(150).optional()});
   server.registerTool("mcpos_android_action", {
     title: "Request an approved Android app action",
-    description: "Target one explicit paired Android device and a locally selected app package. The phone enforces its locally selected Manual or Auto mode. Snapshot visible UI, observe an active app without touching it, tap/swipe/drag or batch up to six same-app pointer actions, or visual_batch up to 30 steps on Android 0.2.4+ with a required changed-region test after each step. Drag duration must be 400–1800 ms. Visual verification detects pixel changes, not semantic success. in normalized app bounds (0.03–0.97), scroll, replace focused non-sensitive text, press Back/Enter, or launch/switch to an approved app. afterScreenshot requires local permission for one final app-window screenshot (Android 14+). Never use on password, payment, security or other sensitive screens.",
+    description: "Target one explicit paired Android device and a locally selected app package. The phone enforces its locally selected Manual or Auto mode. Snapshot visible UI, observe an active app without touching it, tap/swipe/drag or batch up to six same-app pointer actions, or visual_batch up to 30 steps on Android 0.2.4+ with a required changed-region test after each step. Drag duration must be 400–1800 ms, or 200–1800 ms in opt-in fastMode on Android 0.2.5+. Visual steps can require source/destination colour predicates using beforeColor/afterColor (#RRGGBB) and alsoVerifyRegion. checkpointTap attempts a pre-authorized tap on completion or visual failure only if its beforeRegion colour matches; afterRegion checks the outcome. Returned screenshot precedes the checkpoint tap. Visual checks are not semantic proof. in normalized app bounds (0.03–0.97), scroll, replace focused non-sensitive text, press Back/Enter, or launch/switch to an approved app. afterScreenshot requires local permission for one final app-window screenshot (Android 14+). Never use on password, payment, security or other sensitive screens.",
     annotations: {readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true},
     _meta:{securitySchemes:[{type:"oauth2",scopes:["workspace.read","screen.accessibility","input.pointer","input.keyboard","screen.capture"]}]},
     inputSchema:z.object({
@@ -200,7 +201,8 @@ function makeServer(client: McpClient) {
       endX:z.number().min(0.03).max(0.97).optional(),endY:z.number().min(0.03).max(0.97).optional(),
       durationMs:z.number().int().min(150).max(1800).optional(),
        gestureFallback:z.boolean().optional(),
-       steps:z.array(z.object({action:z.enum(["tap","swipe","drag","scroll"]),x:z.number().min(0.03).max(0.97).optional(),y:z.number().min(0.03).max(0.97).optional(),endX:z.number().min(0.03).max(0.97).optional(),endY:z.number().min(0.03).max(0.97).optional(),durationMs:z.number().int().min(150).max(1800).optional(),direction:z.enum(["up","down"]).optional(),gestureFallback:z.boolean().optional(),verifyRegion:z.object({left:z.number().min(0).max(1),top:z.number().min(0).max(1),right:z.number().min(0).max(1),bottom:z.number().min(0).max(1),minChanged:z.number().min(0.03).max(0.9).optional()}).optional()})).min(1).max(30).optional(),
+       steps:z.array(z.object({action:z.enum(["tap","swipe","drag","scroll"]),x:z.number().min(0.03).max(0.97).optional(),y:z.number().min(0.03).max(0.97).optional(),endX:z.number().min(0.03).max(0.97).optional(),endY:z.number().min(0.03).max(0.97).optional(),durationMs:z.number().int().min(150).max(1800).optional(),direction:z.enum(["up","down"]).optional(),gestureFallback:z.boolean().optional(),verifyRegion:androidRegion.optional(),alsoVerifyRegion:androidRegion.optional()})).min(1).max(30).optional(),
+      fastMode:z.boolean().optional(),checkpointTap:z.object({x:z.number().min(0.03).max(0.97),y:z.number().min(0.03).max(0.97),beforeRegion:androidRegion,afterRegion:androidRegion}).optional(),
       direction:z.enum(["up","down"]).optional(),text:z.string().min(1).max(200).optional(),
       key:z.enum(["back","enter"]).optional(),afterScreenshot:z.boolean().optional()
     }),
@@ -218,15 +220,19 @@ function makeServer(client: McpClient) {
       if(!["tap","swipe","drag"].includes(step.action))return false;
       if(step.x===undefined||step.y===undefined)return false;
       if(step.action!=="tap"&&(step.endX===undefined||step.endY===undefined))return false;
-      return step.durationMs===undefined||(step.action==="drag"?step.durationMs>=400&&step.durationMs<=1800:step.durationMs<=1000);
+      return step.durationMs===undefined||(step.action==="drag"?step.durationMs>=(action==="visual_batch"&&args.fastMode?200:400)&&step.durationMs<=1800:step.durationMs<=1000);
     };
     const batched=action==="batch"||action==="visual_batch";
     const visual=action==="visual_batch"||action==="observe";
     if(batched?(!args.steps||args.steps.length>(action==="visual_batch"?30:6)):args.steps!==undefined)return denied("Provide 1–6 pointer steps for batch or 1–30 for visual_batch.");
-    if(batched&&args.steps?.some(step=>!pointerValid(step)))return denied("Invalid pointer step: check coordinates, scroll direction and gesture duration (drag 400–1800 ms; swipe 150–1000 ms).");
+    if(batched&&args.steps?.some(step=>!pointerValid(step)))return denied("Invalid pointer step: check coordinates, scroll direction and gesture duration (drag 400–1800 ms, or 200–1800 ms in fast visual mode; swipe 150–1000 ms).");
     if(visual&&afterScreenshot!==true)return denied("Visual actions require afterScreenshot:true and locally approved app screenshot sharing.");
     if(action==="visual_batch"&&args.steps?.some(step=>!step.verifyRegion||step.verifyRegion.right-step.verifyRegion.left<0.02||step.verifyRegion.bottom-step.verifyRegion.top<0.02))return denied("Every visual step requires a valid region at least 2% wide and tall.");
-    if(action==="batch"&&args.steps?.some(step=>step.verifyRegion))return denied("Use visual_batch for verification regions.");
+    const regionValid=(v:z.infer<typeof androidRegion>)=>v.right-v.left>=0.02&&v.bottom-v.top>=0.02;
+    const enhanced=!!args.fastMode||!!args.checkpointTap||!!args.steps?.some(step=>step.alsoVerifyRegion||step.verifyRegion?.beforeColor||step.verifyRegion?.afterColor||step.verifyRegion?.minColorMatch!==undefined||step.verifyRegion?.colorTolerance!==undefined);
+    if(action!=="visual_batch"&&(enhanced||args.steps?.some(step=>step.verifyRegion)))return denied("Enhanced guards, checkpoints and verification regions require visual_batch.");
+    if(args.steps?.some(step=>step.alsoVerifyRegion&&!regionValid(step.alsoVerifyRegion)))return denied("Additional verification region must be at least 2% wide and tall.");
+    if(args.checkpointTap&&(!regionValid(args.checkpointTap.beforeRegion)||!regionValid(args.checkpointTap.afterRegion)||!args.checkpointTap.beforeRegion.beforeColor||!args.checkpointTap.afterRegion.afterColor))return denied("Checkpoint requires valid beforeRegion.beforeColor and afterRegion.afterColor predicates.");
     if(["tap","swipe","drag","scroll"].includes(action)&&!pointerValid(args))return denied("Provide valid coordinates, gesture duration or scroll direction.");
     if(action==="text"&&(!args.text||/[\u0000-\u001f\u007f]/.test(args.text)))return denied("Provide printable text.");
     if(action==="key"&&!args.key)return denied("Provide Back or Enter.");
@@ -238,6 +244,7 @@ function makeServer(client: McpClient) {
     const [device]=await response.json();
     if(!device||device.relay_version<4)return denied("No compatible Android control session is online.");
     if(visual&&device.relay_version<6)return denied("Android 0.2.3 alpha or later is required.");
+    if(enhanced&&device.relay_version<8)return denied("Enhanced visual guards and fast mode require Android 0.2.5 alpha or later.");
     if(action==="visual_batch"&&(args.steps?.length??0)>6&&device.relay_version<7)return denied("More than six visual steps require Android 0.2.4 alpha or later.");
     if((action==="drag"||action==="batch"||args.gestureFallback)&&device.relay_version<5)return denied("Android 0.2.2 alpha or later is required.");
     if(afterScreenshot){
@@ -246,7 +253,7 @@ function makeServer(client: McpClient) {
     }
     const permissions=await supabaseRest(`mcpos_device_permissions?select=enabled&device_id=eq.${device.id}&capability=eq.${capability}&limit=1`);
     if(!permissions.ok||!(await permissions.json())[0]?.enabled)return denied("This Android capability is not enabled locally.");
-    const payload={android:true,package:packageName,action,after:afterScreenshot===true&&action!=="snapshot",x:args.x,y:args.y,endX:args.endX,endY:args.endY,durationMs:args.durationMs,direction:args.direction,text:args.text,key:args.key,gestureFallback:args.gestureFallback,steps:args.steps};
+    const payload={android:true,package:packageName,action,after:afterScreenshot===true&&action!=="snapshot",x:args.x,y:args.y,endX:args.endX,endY:args.endY,durationMs:args.durationMs,direction:args.direction,text:args.text,key:args.key,gestureFallback:args.gestureFallback,steps:args.steps,fastMode:args.fastMode,checkpointTap:args.checkpointTap};
     const queued=await supabaseRest("mcpos_device_commands",{method:"POST",headers:{Prefer:"return=representation"},body:JSON.stringify({user_id:client.user_id,mcp_client_id:client.id,...entitlement.billing,device_id:device.id,command,payload,expires_at:new Date(Date.now()+90_000).toISOString()})});
     if(!queued.ok)return queueError(queued);
     const [row]=await queued.json();
