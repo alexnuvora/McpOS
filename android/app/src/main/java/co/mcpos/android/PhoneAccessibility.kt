@@ -138,12 +138,12 @@ class PhoneAccessibility: AccessibilityService() {
         },main)
         if(!ok)callback(false)
     }
-    private fun visualSample(s:ControlSession,r:LocalRequest,region:JSONObject,windowId:Int,done:(IntArray?)->Unit){
+    private fun visualSample(s:ControlSession,r:LocalRequest,region:JSONObject,windowId:Int,originalBounds:Rect,done:(IntArray?)->Unit){
         val once=AtomicBoolean(false)
         fun finish(pixels:IntArray?){if(once.compareAndSet(false,true))done(pixels)}
         if(Build.VERSION.SDK_INT<34){finish(null);return}
         val root=rootFor(s,r)
-        val matches=root?.windowId==windowId
+        val matches=root!=null&&root.windowId==windowId&&bounds(root)==originalBounds
         root?.recycle()
         if(!matches){finish(null);return}
         try{
@@ -154,7 +154,7 @@ class PhoneAccessibility: AccessibilityService() {
                     try{
                         if(once.get())return
                         val check=rootFor(s,r)
-                        val ok=check?.windowId==windowId
+                        val ok=check!=null&&check.windowId==windowId&&bounds(check)==originalBounds
                         check?.recycle()
                         if(!ok){finish(null);return}
                         val bitmap=Bitmap.wrapHardwareBuffer(buffer,result.colorSpace)?.copy(Bitmap.Config.ARGB_8888,false)
@@ -251,7 +251,7 @@ class PhoneAccessibility: AccessibilityService() {
                             }
                             val region=step.getJSONObject("verifyRegion")
                             fun compare(attempt:Int){
-                                visualSample(s,r,region,originalWindow){pixels->
+                                visualSample(s,r,region,originalWindow,originalBounds){pixels->
                                     if(pixels==null||before==null){item.put("verified",false);finishVisual(false,"Verification capture unavailable.");return@visualSample}
                                     val fraction=VisualFeedback.changedFraction(before,pixels)
                                     item.put("changed_fraction",fraction)
@@ -267,7 +267,7 @@ class PhoneAccessibility: AccessibilityService() {
                         }
                     }
                     if(guarded){
-                        visualSample(s,r,step.getJSONObject("verifyRegion"),originalWindow){before->
+                        visualSample(s,r,step.getJSONObject("verifyRegion"),originalWindow,originalBounds){before->
                             if(before==null){endBatch(false,"Baseline capture unavailable.");return@visualSample}
                             s.reauthorizeStep(r){allowed->
                                 if(!allowed){endBatch(false,"Authorization ended.");return@reauthorizeStep}
