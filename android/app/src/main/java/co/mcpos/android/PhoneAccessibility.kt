@@ -35,7 +35,7 @@ class PhoneAccessibility: AccessibilityService() {
         if(Build.VERSION.SDK_INT>=34 && node.isAccessibilityDataSensitive)return true
         val type=node.inputType and 0xfff
         if(type==129 || type==145 || type==225 || type==18)return true
-        val label=(node.viewIdResourceName.orEmpty()+" "+node.contentDescription.orEmpty()+" "+node.hintText.orEmpty()).lowercase()
+        val label=(node.viewIdResourceName.orEmpty()+" "+(node.contentDescription?.toString() ?: "")+" "+(node.hintText?.toString() ?: "")).lowercase()
         return listOf("password","passcode","pin code","pincode","security code","verification code","one-time code","otp","payment card","credit card","card number","cvv","cvc","biometric").any{label.contains(it)}
     }
     private fun safeTree(root:AccessibilityNodeInfo):Boolean{
