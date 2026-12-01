@@ -81,7 +81,7 @@ class ControlSession:Service(){
                     val ready=canControl() && !getSystemService(KeyguardManager::class.java).isDeviceLocked && notifications.getNotificationChannel(REQUEST_CHANNEL)?.importance!=NotificationManager.IMPORTANCE_NONE
                     val now=SystemClock.elapsedRealtime()
                     if(lastReady!=ready||now-lastHeartbeat>=12000){
-                        val beat=relay.call("device-heartbeat",JSONObject().put("android_status_enabled",true).put("android_capture_version",if(share)1 else 0).put("android_controls_enabled",ready).put("android_control_version",3),d.token)
+                        val beat=relay.call("device-heartbeat",JSONObject().put("android_status_enabled",true).put("android_capture_version",if(share)1 else 0).put("android_controls_enabled",ready).put("android_control_version",4),d.token)
                         check(beat.optString("device_id")==d.id)
                         lastHeartbeat=now;lastReady=ready
                     }
@@ -94,7 +94,7 @@ class ControlSession:Service(){
                                     val list=mutableListOf("desktop.status")
                                     if(share)list.add("screen.capture")
                                     if(ready)list.addAll(listOf("android.snapshot","android.tap","android.swipe","android.scroll","android.drag","android.batch","android.observe","android.visual_batch","android.text","android.key","android.launch"))
-                                    send(req,d,JSONObject().put("platform","android").put("paired",true).put("connected",true).put("agent_version",BuildConfig.VERSION_NAME).put("execution_enabled",ready).put("approval_mode",if(auto)"auto_selected" else "manual").put("auto_app_screenshots",autoCapture).put("last_action_outcome",lastOutcome).put("last_action_error_code",lastError).put("allowed_packages",org.json.JSONArray(allowed)).put("supported_commands",org.json.JSONArray(list)))
+                                    send(req,d,JSONObject().put("platform","android").put("paired",true).put("connected",true).put("agent_version",BuildConfig.VERSION_NAME).put("execution_enabled",ready).put("approval_mode",if(auto)"auto_selected" else "manual").put("auto_app_screenshots",autoCapture).put("max_visual_batch_steps",30).put("last_action_outcome",lastOutcome).put("last_action_error_code",lastError).put("allowed_packages",org.json.JSONArray(allowed)).put("supported_commands",org.json.JSONArray(list)))
                                 }
                             }else if(valid(req) && ((req.command=="screen.capture"&&share)||(ready&&req.payload.optBoolean("android")&&allowedPackage(req.payload.optString("package"))))){
                                 main.post{
