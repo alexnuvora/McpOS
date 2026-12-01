@@ -10,3 +10,10 @@ The explicit `mcpos_android_action` tool supports snapshot (bounded visible labe
 Enable screenshot requests for standalone MediaProjection screenshots. For action screenshots on Android 14+, the AI may request a screenshot and the phone user must tick the separate screenshot checkbox in Manual mode or separately opt in to automatic app screenshots at session start. It captures only the approved app window, if still active and not protected by Android. Older Android versions report unavailable. An action may dispatch without achieving the intended outcome; confirm results visually.
 
 Private debug APK only: signing may differ between CI runs, requiring reinstall and re-pairing. Android app-store accessibility and foreground-service policy review, stable signing, on-device validation and production rollout remain outstanding. Do not bypass OS restrictions.
+
+## 0.2.2 alpha: responsive gestures
+- Auto polling targets 750 ms instead of 3 seconds; heartbeat refreshes every 12 seconds or on permission change. Network failures back off. These are scheduling intervals, not measured end-to-end latency.
+- Drag is a continuous slower gesture (400–1800 ms); placement success must be checked visually.
+- A batch can contain 1–6 tap/swipe/drag/scroll steps in one selected app, with per-step server authorization, active-window and bounds checks, and a final optional app screenshot. It stops on failure or a changed window; earlier UI actions cannot be rolled back. No text or keyboard actions in batches. Avoid blind batches across screen changes.
+- Native scroll may optionally use an explicit gesture fallback, never if the target is inactive or protected.
+- Text/keyboard still require manual approval. Whole-screen capture retains system consent.
