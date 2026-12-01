@@ -25,7 +25,7 @@ class ApprovalActivity:Activity(){
             val detail=when(p.optString("action")){
                 "tap" -> "Tap at relative coordinates "+p.optDouble("x")+", "+p.optDouble("y")
                 "observe" -> "Capture one screenshot of the active selected app without interacting."
-                "visual_batch" -> "Execute and visually check a bounded batch of "+(p.optJSONArray("steps")?.length()?:0)+" pointer actions:\n"+(p.optJSONArray("steps")?.toString(1)?:"")
+                "visual_batch" -> "Execute and visually check a bounded batch of "+(p.optJSONArray("steps")?.length()?:0)+" pointer actions:\n"+(p.optJSONArray("steps")?.toString(1)?:"")+(if(p.optBoolean("fastMode")) "\nFast visual timing requested." else "")+(p.optJSONObject("checkpointTap")?.let{"\nGuarded checkpoint tap after success or verification failure:\n"+it.toString(1)}?:"")
                 "batch" -> "Execute a batch of "+(p.optJSONArray("steps")?.length()?:0)+" pointer actions:\n"+(p.optJSONArray("steps")?.toString(1)?:"")
                 "drag" -> "Drag from "+p.optDouble("x")+", "+p.optDouble("y")+" to "+p.optDouble("endX")+", "+p.optDouble("endY")
                 "swipe" -> "Swipe "+p.optDouble("x")+", "+p.optDouble("y")+" to "+p.optDouble("endX")+", "+p.optDouble("endY")
