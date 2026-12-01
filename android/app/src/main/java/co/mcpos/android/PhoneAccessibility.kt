@@ -105,13 +105,14 @@ class PhoneAccessibility: AccessibilityService() {
         }finally{ws.forEach{it.recycle()}}
         val path=Path().apply{moveTo(start.first,start.second);if(swipe)lineTo(end.first,end.second)}
         // Drag uses a slower, continuous touch path (no lifting between start and destination).
-        val duration=if(p.optString("action")=="drag")p.optLong("durationMs",900).coerceIn(400L,1800L)
+        val fast=p.optBoolean("fastVisual")
+        val duration=if(p.optString("action")=="drag")p.optLong("durationMs",900).coerceIn(if(fast)200L else 400L,1800L)
             else if(swipe)p.optLong("durationMs",350).coerceIn(150L,1000L) else 75L
         if(!stillAllowed()){callback(false);return}
         // Hold down before dragging, then continue the same touch without lifting.
         if(p.optString("action")=="drag"){
             val holdPath=Path().apply{moveTo(start.first,start.second)}
-            val hold=GestureDescription.StrokeDescription(holdPath,0,180,true)
+            val hold=GestureDescription.StrokeDescription(holdPath,0,if(fast)90L else 180L,true)
             val g=GestureDescription.Builder().addStroke(hold).build()
             val accepted=dispatchGesture(g,object:GestureResultCallback(){
                 override fun onCompleted(gestureDescription:GestureDescription){
@@ -138,9 +139,9 @@ class PhoneAccessibility: AccessibilityService() {
         },main)
         if(!ok)callback(false)
     }
-    private fun visualSample(s:ControlSession,r:LocalRequest,region:JSONObject,windowId:Int,originalBounds:Rect,done:(IntArray?)->Unit){
+    private fun visualSample(s:ControlSession,r:LocalRequest,regions:List<JSONObject>,windowId:Int,originalBounds:Rect,done:(List<IntArray>?)->Unit){
         val once=AtomicBoolean(false)
-        fun finish(pixels:IntArray?){if(once.compareAndSet(false,true))done(pixels)}
+        fun finish(pixels:List<IntArray>?){if(once.compareAndSet(false,true))done(pixels)}
         if(Build.VERSION.SDK_INT<34){finish(null);return}
         val root=rootFor(s,r)
         val matches=root!=null&&root.windowId==windowId&&bounds(root)==originalBounds
@@ -160,6 +161,7 @@ class PhoneAccessibility: AccessibilityService() {
                         val bitmap=Bitmap.wrapHardwareBuffer(buffer,result.colorSpace)?.copy(Bitmap.Config.ARGB_8888,false)
                         if(bitmap==null){finish(null);return}
                         try{
+                            val samples=regions.map{region->
                             val left=region.optDouble("left");val top=region.optDouble("top")
                             val right=region.optDouble("right");val bottom=region.optDouble("bottom")
                             val n=VisualFeedback.GRID
@@ -168,7 +170,9 @@ class PhoneAccessibility: AccessibilityService() {
                                 val y=((top+(bottom-top)*((i/n)+0.5)/n)*bitmap.height).toInt().coerceIn(0,bitmap.height-1)
                                 bitmap.getPixel(x,y)
                             }
-                            finish(pixels)
+                            pixels
+                            }
+                            finish(samples)
                         }finally{bitmap.recycle()}
                     }catch(_:Exception){finish(null)}finally{buffer.close()}
                 }
@@ -197,50 +201,91 @@ class PhoneAccessibility: AccessibilityService() {
                 if(a=="scroll")step.optString("direction") !in setOf("up","down")
                 else !coord(step,"x")||!coord(step,"y")||(a!="tap"&&(!coord(step,"endX")||!coord(step,"endY")))
             }){finish(error="Invalid batch step.");return}
-            if(guarded&&parsed.any{step->
-                val v=step.optJSONObject("verifyRegion")
-                v==null||!VisualFeedback.validRegion(v.optDouble("left"),v.optDouble("top"),v.optDouble("right"),v.optDouble("bottom"),v.optDouble("minChanged",0.12))
-            }){finish(error="Each visual step needs a valid verification region.");return}
+            val fast=guarded&&p.optBoolean("fastMode")
+            val checkpoint=p.optJSONObject("checkpointTap")
+            fun validRegion(v:JSONObject?):Boolean{
+                if(v==null||!VisualFeedback.validRegion(v.optDouble("left"),v.optDouble("top"),v.optDouble("right"),v.optDouble("bottom"),v.optDouble("minChanged",0.12)))return false
+                if(listOf("beforeColor","afterColor").any{v.has(it)&&!VisualFeedback.validColor(v.optString(it))})return false
+                return v.optDouble("minColorMatch",0.65) in 0.1..1.0 && v.optInt("colorTolerance",90) in 0..150
+            }
+            fun colorMatch(v:JSONObject,pixels:IntArray,key:String)=VisualFeedback.matchesColor(pixels,if(v.has(key))v.optString(key) else null,v.optInt("colorTolerance",90),v.optDouble("minColorMatch",0.65))
+            fun regions(step:JSONObject)=listOfNotNull(step.optJSONObject("verifyRegion"),step.optJSONObject("alsoVerifyRegion"))
+            if(guarded&&parsed.any{step->!validRegion(step.optJSONObject("verifyRegion"))||(step.has("alsoVerifyRegion")&&!validRegion(step.optJSONObject("alsoVerifyRegion")))}){finish(error="Each visual step needs valid verification regions.");return}
+            if(!guarded&&(p.optBoolean("fastMode")||p.has("checkpointTap")||parsed.any{it.has("verifyRegion")||it.has("alsoVerifyRegion")})){finish(error="Enhanced guards require visual_batch.");return}
+            if(p.has("checkpointTap")&&(checkpoint==null||!coord(checkpoint,"x")||!coord(checkpoint,"y")||!validRegion(checkpoint.optJSONObject("beforeRegion"))||!validRegion(checkpoint.optJSONObject("afterRegion"))||!checkpoint.getJSONObject("beforeRegion").has("beforeColor")||!checkpoint.getJSONObject("afterRegion").has("afterColor"))){finish(error="Invalid checkpoint guards.");return}
+            if(parsed.any{it.optString("action")=="drag"&&it.has("durationMs")&&it.optLong("durationMs") !in (if(fast)200L else 400L)..1800L}){finish(error="Invalid drag duration.");return}
             val results=JSONArray()
             val batchStarted=android.os.SystemClock.elapsedRealtime()
             var verifiedCount=0
             var dispatchedCount=0
+            var checkpointStatus=if(checkpoint==null)"not_requested" else "not_attempted"
             fun endBatch(ok:Boolean,reason:String?=null,last:JSONObject?=null){
                 val out=JSONObject().put("platform","android").put("package",pkg).put("action",action)
                     .put("completed",ok).put("steps_completed",if(guarded)verifiedCount else results.length()).put("steps_dispatched",dispatchedCount)
                     .put("visual_verification",guarded).put("steps_verified",verifiedCount).put("step_count",parsed.size).put("steps",results)
-                    .put("elapsed_ms",android.os.SystemClock.elapsedRealtime()-batchStarted)
+                    .put("elapsed_ms",android.os.SystemClock.elapsedRealtime()-batchStarted).put("checkpoint_status",checkpointStatus)
                 if(reason!=null)out.put("stopped_reason",reason)
                 if(last!=null)for(k in listOf("image_base64","mime_type","width","height","screenshot"))if(last.has(k))out.put(k,last.get(k))
+                if(checkpoint!=null)out.put("screenshot_stage","before_checkpoint")
                 finish(out)
             }
             val initial=rootFor(s,r)?:run{finish(error="The approved app is not active, is sensitive, or could not be inspected.");return}
             val originalWindow=initial.windowId
             val originalBounds=bounds(initial);initial.recycle()
+            fun sameWindow():Boolean{
+                val current=rootFor(s,r)
+                val same=current!=null&&current.windowId==originalWindow&&bounds(current)==originalBounds
+                current?.recycle()
+                return same
+            }
+            fun finishVisual(ok:Boolean,reason:String?=null){
+                if(!s.valid(r)||!sameWindow()){endBatch(false,reason?:"Target or session ended.");return}
+                s.reauthorizeStep(r){allowed->
+                    if(!allowed){endBatch(false,"Authorization ended.");return@reauthorizeStep}
+                    val observe=LocalRequest(r.id,"desktop.accessibility",JSONObject().put("android",true).put("package",pkg).put("action","observe"),r.expiry)
+                    execute(s,observe,true){value,error->
+                        if(checkpoint==null||error!=null||!value.has("image_base64")||!sameWindow()){endBatch(ok,reason?:error,value);return@execute}
+                        val pre=checkpoint.getJSONObject("beforeRegion")
+                        val post=checkpoint.getJSONObject("afterRegion")
+                        visualSample(s,r,listOf(pre),originalWindow,originalBounds){samples->
+                            if(samples==null||!colorMatch(pre,samples[0],"beforeColor")){
+                                checkpointStatus="precondition_failed";endBatch(ok,reason,value);return@visualSample
+                            }
+                            s.reauthorizeStep(r){permitted->
+                                if(!permitted||!sameWindow()){checkpointStatus="authorization_or_target_ended";endBatch(false,reason?:"Checkpoint authorization ended.",value);return@reauthorizeStep}
+                                val tap=JSONObject().put("android",true).put("package",pkg).put("action","tap").put("x",checkpoint.getDouble("x")).put("y",checkpoint.getDouble("y"))
+                                val req=LocalRequest(r.id,"input.pointer.click",tap,r.expiry)
+                                execute(s,req,false){_,tapError->
+                                    if(tapError!=null){checkpointStatus="dispatch_failed";endBatch(ok,reason,value);return@execute}
+                                    checkpointStatus="dispatched_unverified"
+                                    fun check(attempt:Int){
+                                        visualSample(s,r,listOf(post),originalWindow,originalBounds){afterSamples->
+                                            if(afterSamples!=null&&colorMatch(post,afterSamples[0],"afterColor")){
+                                                checkpointStatus="verified";endBatch(ok,reason,value)
+                                            }else if(attempt<3&&sameWindow())main.postDelayed({check(attempt+1)},350)
+                                            else endBatch(ok,reason,value)
+                                        }
+                                    }
+                                    main.postDelayed({check(1)},350)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             fun next(i:Int){
                 if(once.get())return
                 if(!s.valid(r)){endBatch(false,"Session ended or command expired.");return}
                 fun authorizedStep(authorized:Boolean){
                     if(!authorized||once.get()){endBatch(false,"Authorization ended.");return}
-                    val current=rootFor(s,r)
-                    val unchanged=current!=null&&current.windowId==originalWindow&&bounds(current)==originalBounds
-                    current?.recycle()
-                    if(!unchanged){endBatch(false,"Target window changed or is protected.");return}
+                    if(!sameWindow()){endBatch(false,"Target window changed or is protected.");return}
                     val stepStarted=android.os.SystemClock.elapsedRealtime()
                     val step=parsed[i]
                     val actionName=step.optString("action")
-                    val payload=JSONObject(step.toString()).put("android",true).put("package",pkg)
+                    val payload=JSONObject(step.toString()).put("android",true).put("package",pkg).put("fastVisual",fast)
                     val sub=LocalRequest(r.id,if(actionName=="tap")"input.pointer.click" else "input.pointer.scroll",payload,r.expiry)
-                    fun finishVisual(ok:Boolean,reason:String?=null){
-                        if(!s.valid(r)){endBatch(false,"Session ended.");return}
-                        // Only final app-window screenshot leaves the phone.
-                        s.reauthorizeStep(r){allowed->
-                            if(!allowed){endBatch(false,"Authorization ended.");return@reauthorizeStep}
-                            val observe=LocalRequest(r.id,"desktop.accessibility",JSONObject().put("android",true).put("package",pkg).put("action","observe"),r.expiry)
-                            execute(s,observe,true){value,error->endBatch(ok,reason?:error,last=value)}
-                        }
-                    }
-                    fun perform(before:IntArray?=null){
+                    val checks=regions(step)
+                    fun perform(before:List<IntArray>?=null){
                         if(!s.valid(r)){endBatch(false,"Session ended.");return}
                         execute(s,sub,!guarded&&after&&i==parsed.lastIndex){value,error->
                             if(error!=null){if(guarded)finishVisual(false,error) else endBatch(false,error);return@execute}
@@ -252,38 +297,43 @@ class PhoneAccessibility: AccessibilityService() {
                                 else main.postDelayed({next(i+1)},200)
                                 return@execute
                             }
-                            val region=step.getJSONObject("verifyRegion")
                             fun compare(attempt:Int){
-                                visualSample(s,r,region,originalWindow,originalBounds){pixels->
-                                    if(pixels==null||before==null){item.put("verified",false);finishVisual(false,"Verification capture unavailable.");return@visualSample}
-                                    val fraction=VisualFeedback.changedFraction(before,pixels)
-                                    item.put("changed_fraction",fraction)
-                                    if(fraction>=region.optDouble("minChanged",0.12)){
+                                visualSample(s,r,checks,originalWindow,originalBounds){pixels->
+                                    val fractions=if(pixels!=null&&before!=null)checks.indices.map{j->VisualFeedback.changedFraction(before[j],pixels[j])} else emptyList()
+                                    val matched=pixels!=null&&fractions.size==checks.size&&checks.indices.all{j->fractions[j]>=checks[j].optDouble("minChanged",0.12)&&colorMatch(checks[j],pixels[j],"afterColor")}
+                                    if(fractions.isNotEmpty())item.put("changed_fraction",fractions[0]).put("changed_fractions",JSONArray(fractions))
+                                    if(matched){
                                         item.put("verified",true).put("elapsed_ms",android.os.SystemClock.elapsedRealtime()-stepStarted);verifiedCount++
                                         if(i==parsed.lastIndex)finishVisual(true)
-                                        else main.postDelayed({next(i+1)},350)
-                                    }else if(attempt<3&&s.valid(r))main.postDelayed({compare(attempt+1)},450)
-                                    else{item.put("verified",false);finishVisual(false,"Expected region did not change sufficiently.")}
+                                        else main.postDelayed({next(i+1)},if(fast)40L else 350L)
+                                    }else if(attempt<3&&sameWindow())main.postDelayed({compare(attempt+1)},if(fast)350L else 450L)
+                                    else{item.put("verified",false);finishVisual(false,if(pixels==null)"Verification capture unavailable." else "Visual postconditions did not match.")}
                                 }
                             }
-                            main.postDelayed({compare(1)},350)
+                            main.postDelayed({compare(1)},if(fast)220L else 350L)
                         }
                     }
                     if(guarded){
-                        visualSample(s,r,step.getJSONObject("verifyRegion"),originalWindow,originalBounds){before->
-                            if(before==null){endBatch(false,"Baseline capture unavailable.");return@visualSample}
-                            s.reauthorizeStep(r){allowed->
-                                if(!allowed){endBatch(false,"Authorization ended.");return@reauthorizeStep}
-                                val currentRoot=rootFor(s,r)
-                                val same=currentRoot!=null&&currentRoot.windowId==originalWindow&&bounds(currentRoot)==originalBounds
-                                currentRoot?.recycle()
-                                if(same)perform(before) else endBatch(false,"Target changed before action.")
+                        fun baseline(attempt:Int){
+                            visualSample(s,r,checks,originalWindow,originalBounds){before->
+                                if(before==null){
+                                    if(attempt<3&&sameWindow())main.postDelayed({baseline(attempt+1)},350)
+                                    else finishVisual(false,"Baseline capture unavailable.")
+                                    return@visualSample
+                                }
+                                if(!checks.indices.all{j->colorMatch(checks[j],before[j],"beforeColor")}){
+                                    results.put(JSONObject().put("index",i).put("action",actionName).put("dispatched",false).put("verified",false))
+                                    finishVisual(false,"Visual preconditions did not match; action not dispatched.");return@visualSample
+                                }
+                                s.reauthorizeStep(r){allowed->
+                                    if(!allowed){endBatch(false,"Authorization ended.");return@reauthorizeStep}
+                                    if(sameWindow())perform(before) else endBatch(false,"Target changed before action.")
+                                }
                             }
                         }
+                        baseline(1)
                     }else perform()
                 }
-                // Guarded steps sample locally first, then reauthorize immediately before dispatch.
-                // Keep one fresh server authorization per move; never cache a permission grant.
                 if(guarded)authorizedStep(true) else s.reauthorizeStep(r,::authorizedStep)
             }
             next(0)
