@@ -1,0 +1,52 @@
+name: Android pairing database validation
+on:
+  pull_request:
+    branches: [main]
+    paths: ["android/backend/**", "supabase/**", ".github/workflows/android-pairing-ci.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+          github-token: ${{ github.token }}
+      - name: Generate migration using CLI
+        run: |
+          set -euo pipefail
+          existing="$(find supabase/migrations -name '*_mcpos_android_pairing.sql')"
+          if [ -z "$existing" ]; then
+            supabase migration new mcpos_android_pairing
+            migration="$(find supabase/migrations -name '*_mcpos_android_pairing.sql')"
+            test -f "$migration"
+            cp android/backend/android-pairing.review.sql "$migration"
+          else
+            migration="$existing"
+            cmp "$migration" android/backend/android-pairing.review.sql
+          fi
+          echo "Migration: $migration"
+      - name: Apply migrations to isolated local database
+        run: supabase db start
+      - name: Verify pairing and permissions
+        run: |
+          set -euo pipefail
+          container="$(docker ps --filter name=supabase_db_ --format '{{.Names}}')"
+          test -n "$container"
+          test "$(printf '%s\n' "$container" | wc -l)" = 1
+          docker exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < android/backend/android-pairing-test.sql
+          docker exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < supabase/tests/command_authorization.sql
+      - uses: actions/upload-artifact@v4
+        with:
+          name: validated-android-pairing-migration
+          path: supabase/migrations/*_mcpos_android_pairing.sql
+          if-no-files-found: error
+      - name: Stop local database
+        if: always()
+        run: supabase stop --no-backup
