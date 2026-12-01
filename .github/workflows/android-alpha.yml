@@ -1,0 +1,46 @@
+name: Android Alpha CI
+on:
+  push:
+    branches: ["feat/android-companion-alpha"]
+    paths: ["android/**", ".github/workflows/android-alpha.yml"]
+  pull_request:
+    paths: ["android/**", ".github/workflows/android-alpha.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Install Android SDK 35
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Build and lint development APK
+        env:
+          ORG_GRADLE_PROJECT_mcposPublicKey: ${{ vars.MCPOS_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_DdVZfRJmm-SiBTrQBL3SOg_LmvNNPy0' }}
+        run: gradle --no-daemon :app:assembleDebug :app:lintDebug
+      - name: Prepare APK and checksum
+        run: |
+          mkdir -p artifact
+          cp app/build/outputs/apk/debug/app-debug.apk artifact/McpOS-Android-0.1.0-alpha-debug.apk
+          cd artifact
+          sha256sum *.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: McpOS-Android-alpha-debug
+          path: android/artifact/*
+          if-no-files-found: error
