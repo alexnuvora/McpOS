@@ -18,6 +18,8 @@ class MainActivity:Activity(){
     private lateinit var forgetButton:Button
     private lateinit var allowCapture:CheckBox
     private lateinit var allowControl:CheckBox
+    private lateinit var auto:CheckBox
+    private lateinit var autoCapture:CheckBox
     private lateinit var choose:Button
     private lateinit var enableAccess:Button
     private val worker=Executors.newSingleThreadExecutor()
@@ -33,15 +35,17 @@ class MainActivity:Activity(){
         vault=CredentialVault(this);credential=vault.load()
         val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(32,48,32,32);setBackgroundColor(Color.rgb(12,18,28))}
         root.addView(TextView(this).apply{text="McpOS Android";textSize=27f;setTextColor(Color.WHITE)})
-        root.addView(TextView(this).apply{text="Private control alpha • 30-minute connection\nEvery action requires fresh approval. Only locally selected apps may be controlled.";textSize=15f;setTextColor(Color.LTGRAY)})
+        root.addView(TextView(this).apply{text="Private control alpha • 30-minute connection\nManual or scoped Auto mode. Only locally selected apps may be controlled.";textSize=15f;setTextColor(Color.LTGRAY)})
         status=TextView(this).apply{textSize=18f;setTextColor(Color.WHITE);setPadding(0,24,0,24)};root.addView(status)
         code=EditText(this).apply{hint="Android pairing code";isSingleLine=true;setTextColor(Color.WHITE);setHintTextColor(Color.LTGRAY)};root.addView(code)
         pairButton=Button(this).apply{text="Pair Android device";setOnClickListener{pair()}};root.addView(pairButton)
         allowCapture=CheckBox(this).apply{text="Allow screenshot requests";setTextColor(Color.WHITE)};root.addView(allowCapture)
         allowControl=CheckBox(this).apply{text="Allow requests to inspect and control selected apps";setTextColor(Color.WHITE)};root.addView(allowControl)
+        auto=CheckBox(this).apply{text="Auto-approve safe controls for selected apps";setTextColor(Color.WHITE)};root.addView(auto)
+        autoCapture=CheckBox(this).apply{text="Automatically share selected app screenshots in Auto mode";setTextColor(Color.WHITE)};root.addView(autoCapture)
         choose=Button(this).apply{text="Choose allowed apps";setOnClickListener{pickApps()}};root.addView(choose)
         enableAccess=Button(this).apply{text="Open Android accessibility settings";setOnClickListener{
-            AlertDialog.Builder(this@MainActivity).setTitle("Optional Android accessibility access").setMessage("McpOS can inspect visible labels, tap, swipe and enter text only after approval, within apps you select. The session is visible and can be stopped. Never select sensitive financial, authentication or private apps. This is optional; Android controls can be disabled in Settings.").setPositiveButton("Open settings"){_,_->startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))}.setNegativeButton("Cancel",null).show()
+            AlertDialog.Builder(this@MainActivity).setTitle("Optional Android accessibility access").setMessage("McpOS can inspect visible labels, tap, swipe and enter text with manual approval or explicit Auto session permission, within apps you select. The session is visible and can be stopped. Never select sensitive financial, authentication or private apps. This is optional; Android controls can be disabled in Settings.").setPositiveButton("Open settings"){_,_->startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))}.setNegativeButton("Cancel",null).show()
         }};root.addView(enableAccess)
         startButton=Button(this).apply{text="Start background connection";setOnClickListener{start()}};root.addView(startButton)
         stopButton=Button(this).apply{text="Stop connection";setOnClickListener{stopService(Intent(this@MainActivity,ControlSession::class.java));render()}};root.addView(stopButton)
@@ -67,8 +71,16 @@ class MainActivity:Activity(){
             status.text="Allow notifications, then press Start again.";return
         }
         if(allowControl.isChecked&&(PhoneAccessibility.instance==null||selected.isEmpty())){status.text="Select apps and enable McpOS accessibility first.";return}
-        val i=Intent(this,ControlSession::class.java).putExtra("controls",allowControl.isChecked).putExtra("share",allowCapture.isChecked).putStringArrayListExtra("allowed",ArrayList(selected))
-        runCatching{startForegroundService(i)}.onFailure{status.text="Unable to start the session."}
+        val automatic=allowControl.isChecked&&auto.isChecked
+        val automaticCapture=automatic&&allowCapture.isChecked&&autoCapture.isChecked
+        val i=Intent(this,ControlSession::class.java).putExtra("controls",allowControl.isChecked).putExtra("share",allowCapture.isChecked)
+            .putExtra("auto",automatic).putExtra("auto_capture",automaticCapture).putStringArrayListExtra("allowed",ArrayList(selected))
+        fun launch(){runCatching{startForegroundService(i)}.onFailure{status.text="Unable to start the session."}}
+        if(automatic){
+            AlertDialog.Builder(this).setTitle("Start scoped Auto session?")
+                .setMessage("For the next 30 minutes, McpOS can launch and inspect selected apps, tap, swipe and scroll without individual approval. Text entry and keyboard actions still require manual approval. Whole-screen capture always requires Android consent.\n\nSelected apps:\n"+selected.sorted().joinToString("\n")+"\n\nAutomatic app screenshots: "+if(automaticCapture)"ON — only the approved app window" else "OFF")
+                .setPositiveButton("Start Auto session"){_,_->launch()}.setNegativeButton("Cancel",null).show()
+        }else launch()
     }
     private fun render(){
         val running=ControlSession.current!=null
@@ -77,6 +89,7 @@ class MainActivity:Activity(){
         code.isEnabled=!paired&&!pairing;pairButton.isEnabled=!paired&&!pairing
         startButton.isEnabled=paired&&!running;stopButton.isEnabled=running;forgetButton.isEnabled=paired&&!running
         allowCapture.isEnabled=!running;allowControl.isEnabled=!running;choose.isEnabled=!running;enableAccess.isEnabled=!running
+        auto.isEnabled=!running&&allowControl.isChecked;autoCapture.isEnabled=!running&&allowControl.isChecked&&auto.isChecked&&allowCapture.isChecked
         choose.text="Choose allowed apps ("+selected.size+")"
     }
     private fun pair(){
