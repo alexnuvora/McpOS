@@ -125,6 +125,19 @@ export default function Home() {
     }
   }
 
+  async function removeDevice(deviceId: string) {
+    if (!window.confirm("Remove this revoked device from the dashboard? Its security history will be retained.")) return;
+    setBusy(true); setMessage("");
+    try {
+      const response = await fetch(`/api/devices/${deviceId}`,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"remove_revoked"})});
+      const data=await response.json();
+      if(!response.ok)throw new Error(data.error??"Could not remove device.");
+      await loadDevices();
+      setMessage("Revoked device removed.");
+    } catch(error) { setMessage(error instanceof Error?error.message:"Could not remove device."); }
+    finally {setBusy(false);}
+  }
+
   async function copyCode() {
     if (!pairing) return;
     try { await navigator.clipboard.writeText(pairing.code); setMessage("Pairing code copied."); }
@@ -168,13 +181,13 @@ export default function Home() {
         </section>}
 
         <section id="devices" className="panel mb-8 p-4 sm:p-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><div className="text-sm font-semibold">Paired devices</div><p className="mt-1 text-xs text-slate-500">Create a short-lived platform-specific code for your companion. Android is a private status-only alpha.</p></div><span className="pill">{devices.length} registered</span></div>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><div className="text-sm font-semibold">Paired devices</div><p className="mt-1 text-xs text-slate-500">Create a short-lived platform-specific code for your companion. Android is a private control alpha.</p></div><span className="pill">{devices.length} registered</span></div>
           {!auth.authenticated ? <div className="rounded-lg border border-dashed border-[#354052] p-5 text-center"><Mail className="mx-auto mb-2 text-slate-400" size={22}/><div className="text-sm font-medium">Sign in to manage your devices</div><p className="mx-auto mt-1 max-w-md text-xs leading-5 text-slate-500">Use your authorised email address to access your private McpOS workspace. We’ll send a one-time sign-in link; no GitHub App is needed.</p><a href="/login" className="mt-4 inline-flex rounded-lg bg-indigo-500 px-4 py-2 text-xs font-medium text-white">Sign in with email</a></div> :
             <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(280px,.8fr)]">
               <div>
-                <div className="mb-3 text-xs font-medium text-slate-300">Your paired computers</div>
+                <div className="mb-3 text-xs font-medium text-slate-300">Your paired devices</div>
                 {loading ? <p className="text-xs text-slate-500">Loading devices…</p> : devices.length === 0 ? <div className="rounded-lg border border-dashed border-[#30394a] p-5 text-center text-xs text-slate-500"><Monitor className="mx-auto mb-2" size={22}/>No devices paired yet.</div> :
-                  <div className="space-y-2">{devices.map(device=><div key={device.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#252d3a] bg-[#0d121b] p-3"><div className="flex min-w-0 items-center gap-3"><div className="rounded-lg bg-[#1a2230] p-2 text-slate-300"><Smartphone size={17}/></div><div className="min-w-0"><div className="truncate text-sm font-medium">{device.device_name}</div><div className="mt-1 text-[11px] text-slate-500">{device.platform === "android" ? "Android · " : "Windows · "}Paired {new Date(device.paired_at).toLocaleString()}</div></div></div><div className="flex items-center gap-3"><span className={device.status==="online"?"text-xs text-emerald-300":device.status==="revoked"?"text-xs text-rose-300":"text-xs text-slate-500"}>{device.status==="online"?"● Online":device.status==="revoked"?"Revoked":"○ Offline"}</span>{device.status!=="revoked"&&<button disabled={busy} onClick={()=>void revokeDevice(device.id)} className="text-xs text-rose-300 hover:text-rose-200 disabled:opacity-40">Revoke</button>}</div></div>)}</div>}
+                  <div className="space-y-2">{devices.map(device=><div key={device.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#252d3a] bg-[#0d121b] p-3"><div className="flex min-w-0 items-center gap-3"><div className="rounded-lg bg-[#1a2230] p-2 text-slate-300"><Smartphone size={17}/></div><div className="min-w-0"><div className="truncate text-sm font-medium">{device.device_name}</div><div className="mt-1 text-[11px] text-slate-500">{device.platform === "android" ? "Android · " : "Windows · "}Paired {new Date(device.paired_at).toLocaleString()}</div></div></div><div className="flex items-center gap-3"><span className={device.status==="online"?"text-xs text-emerald-300":device.status==="revoked"?"text-xs text-rose-300":"text-xs text-slate-500"}>{device.status==="online"?"● Online":device.status==="revoked"?"Revoked":"○ Offline"}</span>{device.status==="revoked"?<button disabled={busy} onClick={()=>void removeDevice(device.id)} className="text-xs text-slate-300 hover:text-white disabled:opacity-40">Remove</button>:<button disabled={busy} onClick={()=>void revokeDevice(device.id)} className="text-xs text-rose-300 hover:text-rose-200 disabled:opacity-40">Revoke</button>}</div></div>)}</div>}
               </div>
               <div className="rounded-lg border border-[#252d3a] bg-[#0d121b] p-4">
                 <div className="mb-3 text-xs font-medium text-slate-300">Pair a new device</div><label className="mb-2 block text-xs text-slate-400">Device platform<select value={devicePlatform} onChange={e=>{const p=e.target.value as "windows" | "android";setDevicePlatform(p);setDeviceName(p === "android" ? "Android phone" : "Windows PC");setPairing(null);}} className="mt-1 block w-full rounded-md border border-slate-700 bg-[#0d121b] p-2 text-white"><option value="windows">Windows</option><option value="android">Android (alpha)</option></select></label>
