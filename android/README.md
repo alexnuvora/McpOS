@@ -13,7 +13,7 @@ Private debug APK only: signing may differ between CI runs, requiring reinstall 
 
 ## 0.2.2 alpha: responsive gestures
 - Auto polling targets 750 ms instead of 3 seconds; heartbeat refreshes every 12 seconds or on permission change. Network failures back off. These are scheduling intervals, not measured end-to-end latency.
-- Drag is a continuous slower gesture (400–1800 ms); placement success must be checked visually.
+- Drag uses a 180 ms press-and-hold followed by a continuous movement (400–1800 ms); placement success must be checked visually.
 - A batch can contain 1–6 tap/swipe/drag/scroll steps in one selected app, with per-step server authorization, active-window and bounds checks, and a final optional app screenshot. It stops on failure or a changed window; earlier UI actions cannot be rolled back. No text or keyboard actions in batches. Avoid blind batches across screen changes.
 - Native scroll may optionally use an explicit gesture fallback, never if the target is inactive or protected.
 - Text/keyboard still require manual approval. Whole-screen capture retains system consent.
