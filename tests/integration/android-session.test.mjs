@@ -106,6 +106,21 @@ test("Android status and capture require a local session; Windows remains the de
   for(const args of [{...extended,steps:Array(31).fill(extended.steps[0])},{...extended,steps:[{...extended.steps[0],durationMs:250}]},{...extended,action:"batch",steps:Array(7).fill(drag)}]){
     assert.equal((await action(args)).isError,true,JSON.stringify(args));
   }
+  const guardedRegion={...region,beforeColor:"#2299EE",afterColor:"#667788",minColorMatch:0.6,colorTolerance:50};
+  const checkpointTap={x:0.2,y:0.9,beforeRegion:{...region,beforeColor:"#77BBDD"},afterRegion:{...region,afterColor:"#FFDD55"}};
+  const fast={...visualBatch,fastMode:true,checkpointTap,steps:[{...drag,durationMs:200,verifyRegion:guardedRegion,alsoVerifyRegion:{...region,beforeColor:"#667788",afterColor:"#2299EE"}}]};
+  assert.equal((await action(fast)).isError,true);
+  await beat({android_status_enabled:true,android_capture_version:1,android_controls_enabled:true,android_control_version:5});
+  const v8=await admin.from("mcpos_devices").select("relay_version").eq("id",phone).single();assert.ifError(v8.error);assert.equal(v8.data.relay_version,8);
+  const fastResult=await action(fast);assert.notEqual(fastResult.isError,true,JSON.stringify(fastResult.content));
+  const fastId=JSON.parse(fastResult.content[0].text).commandId;
+  const fastRow=await admin.from("mcpos_device_commands").select("payload").eq("id",fastId).single();
+  assert.ifError(fastRow.error);assert.deepEqual(fastRow.data.payload.steps,fast.steps);assert.equal(fastRow.data.payload.fastMode,true);assert.deepEqual(fastRow.data.payload.checkpointTap,checkpointTap);
+  for(const args of [{...fast,fastMode:false},{...fast,action:"batch"},{...fast,checkpointTap:{...checkpointTap,beforeRegion:region}},{...fast,steps:[{...fast.steps[0],alsoVerifyRegion:{...region,right:0.11}}]},{...fast,steps:[{...fast.steps[0],verifyRegion:{...region,beforeColor:"blue"}}]},{...fast,afterScreenshot:false}]){
+    assert.equal((await action(args)).isError,true,JSON.stringify(args));
+  }
+  await beat({android_status_enabled:true,android_capture_version:0,android_controls_enabled:true,android_control_version:5});
+  assert.equal((await action(fast)).isError,true);
   await beat({android_status_enabled:true,android_capture_version:0,android_controls_enabled:true,android_control_version:4});
   assert.equal((await action(extended)).isError,true);
   await beat({android_status_enabled:true,android_capture_version:0,android_controls_enabled:true,android_control_version:3});
