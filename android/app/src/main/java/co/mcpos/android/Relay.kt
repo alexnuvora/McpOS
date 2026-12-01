@@ -8,7 +8,7 @@ internal class RelayFailure(val status: Int) : Exception("Relay request failed (
 internal class Relay {
     private val base = "https://kvwwabuqydwsbhlcqxwz.supabase.co/functions/v1/"
     fun call(endpoint: String, body: JSONObject = JSONObject(), token: String? = null): JSONObject {
-        require(endpoint in setOf("pairing-complete","device-heartbeat","device-poll","device-result"))
+        require(endpoint in setOf("android-pairing-complete","device-heartbeat","device-poll","device-result"))
         check(BuildConfig.SUPABASE_PUBLIC_KEY.isNotEmpty()) { "Build is missing public configuration." }
         val conn = URL(base + endpoint).openConnection() as HttpsURLConnection
         try {
@@ -29,7 +29,7 @@ internal class Relay {
         } finally { conn.disconnect() }
     }
     fun pair(code: String): DeviceCredential {
-        val response = call("pairing-complete",JSONObject().put("code",code).put("platform","android"))
+        val response = call("android-pairing-complete",JSONObject().put("code",code).put("platform","android"))
         check(response.optString("platform") == "android") { "Android pairing is not enabled on this server." }
         val id = response.getString("device_id"); val token = response.getString("token")
         require(runCatching { java.util.UUID.fromString(id) }.isSuccess && token.matches(Regex("[A-Za-z0-9_-]{43}")))
