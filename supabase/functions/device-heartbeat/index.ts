@@ -42,6 +42,20 @@ Deno.serve(async request => {
       body: JSON.stringify({ enabled: localStatus, updated_at: new Date().toISOString() }),
     });
     if (!permission.ok) return reply({error:"Could not synchronize local status permission."},503);
+    if (typeof body?.android_controls_enabled === "boolean" || !localStatus) {
+      const controls = localStatus && body?.android_controls_enabled === true;
+      const capabilities = [
+        ["screen.capture", localStatus && body?.android_capture_version === 1],
+        ["screen.accessibility", controls], ["input.pointer", controls], ["input.keyboard", controls], ["apps.launch", controls],
+      ] as const;
+      for (const [capability, enabled] of capabilities) {
+        const update = await fetch(url + "/rest/v1/mcpos_device_permissions?device_id=eq." + credential.device_id + "&capability=eq." + capability, {
+          method:"PATCH", headers:{...headers,Prefer:"return=minimal"},
+          body:JSON.stringify({enabled,updated_at:new Date().toISOString()}),
+        });
+        if(!update.ok) return reply({error:"Could not synchronize Android capability."},503);
+      }
+    }
     if (!localStatus) {
       const offline = await fetch(url + "/rest/v1/mcpos_devices?id=eq." + credential.device_id + "&status=neq.revoked", {
         method:"PATCH", headers:{...headers,Prefer:"return=minimal"},
@@ -54,7 +68,7 @@ Deno.serve(async request => {
   const [deviceUpdate, credentialUpdate] = await Promise.all([
     fetch(url + "/rest/v1/mcpos_devices?id=eq." + credential.device_id + "&status=neq.revoked", {
       method: "PATCH", headers: { ...headers, Prefer: "return=minimal" },
-      body: JSON.stringify({ status: "online", last_seen_at: now, relay_version: android ? (body?.android_capture_version === 1 && localStatus === true ? 3 : 1) : request.headers.get("x-mcpos-relay-version") === "4" ? 4 : request.headers.get("x-mcpos-relay-version") === "3" ? 3 : 1 }),
+      body: JSON.stringify({ status: "online", last_seen_at: now, relay_version: android ? (localStatus === true && body?.android_controls_enabled === true ? 4 : body?.android_capture_version === 1 && localStatus === true ? 3 : 1) : request.headers.get("x-mcpos-relay-version") === "4" ? 4 : request.headers.get("x-mcpos-relay-version") === "3" ? 3 : 1 }),
     }),
     fetch(url + "/rest/v1/mcpos_device_credentials?id=eq." + credential.id + "&revoked_at=is.null", {
       method: "PATCH", headers: { ...headers, Prefer: "return=minimal" },
