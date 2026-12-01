@@ -1,1 +1,1 @@
-<resources><string name="mcpos_accessibility_description">Optional remote assistance within locally selected apps. Every action requires explicit approval and a visible McpOS session.</string></resources>
+<resources><string name="mcpos_accessibility_description">Optional remote assistance within locally selected apps. Manual approval or an explicitly approved scoped Auto session is required. A visible notification and Stop control remain active.</string></resources>
