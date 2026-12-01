@@ -9,9 +9,9 @@ export const dynamic = "force-dynamic";
 export async function GET(request: NextRequest) {
   const auth = await getDeviceAccount(request);
   if ("response" in auth) return auth.response;
-  const response = await supabaseRest(
-    `mcpos_mcp_clients?select=id,client_name,scopes,created_at,last_used_at,revoked_at,token_expires_at&user_id=eq.${auth.account.userId}&order=created_at.desc`,
-  );
+  const listPath = `mcpos_mcp_clients?select=id,client_name,scopes,created_at,last_used_at,revoked_at,token_expires_at&user_id=eq.${auth.account.userId}&order=created_at.desc`;
+  let response = await supabaseRest(listPath + "&dashboard_removed_at=is.null");
+  if (!response.ok && (await response.clone().json().catch(() => null))?.code === "42703") response = await supabaseRest(listPath);
   if (!response.ok) return NextResponse.json({ error: "Could not load MCP clients." }, { status: 503 });
   return NextResponse.json({ clients: await response.json() }, { headers: { "Cache-Control": "no-store" } });
 }
@@ -98,4 +98,19 @@ export async function DELETE(request: NextRequest) {
   await supabaseRest(`mcpos_oauth_refresh_tokens?mcp_client_id=eq.${body.client_id}&user_id=eq.${auth.account.userId}&revoked_at=is.null`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ revoked_at: revokedAt }) });
   await supabaseRest("mcpos_device_audit", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ user_id: auth.account.userId, event_type: "mcp.client.revoked", outcome: "success", metadata: { client_id: body.client_id } }) });
   return NextResponse.json({ ok: true });
+}
+
+export async function PATCH(request: NextRequest) {
+  const origin = mcposAppOrigin();
+  if (!origin || request.headers.get("origin") !== origin) return NextResponse.json({error:"Origin not allowed."},{status:403});
+  const auth = await getDeviceAccount(request);
+  if ("response" in auth) return auth.response;
+  let body: {action?:unknown;client_id?:unknown};
+  try { const raw=await readOAuthBody(request); if(raw===null)throw new Error("invalid"); body=JSON.parse(raw); if(!body||typeof body!=="object"||Array.isArray(body))throw new Error("invalid"); }
+  catch { return NextResponse.json({error:"Invalid request body."},{status:400}); }
+  if(body.action!=="remove_revoked"||typeof body.client_id!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.client_id))return NextResponse.json({error:"A revoked client ID is required."},{status:400});
+  const response=await supabaseRest("rpc/remove_revoked_mcpos_connection",{method:"POST",body:JSON.stringify({p_user_id:auth.account.userId,p_connection_id:body.client_id,p_kind:"client"})});
+  if(!response.ok)return NextResponse.json({error:"Could not remove revoked AI client."},{status:503});
+  if(await response.json()!==true)return NextResponse.json({error:"AI client not found or not revoked."},{status:404});
+  return NextResponse.json({ok:true},{headers:{"Cache-Control":"no-store"}});
 }
