@@ -86,7 +86,7 @@ class PhoneAccessibility: AccessibilityService() {
         val b=bounds(root)
         return JSONObject().put("platform","android").put("package",root.packageName?.toString()).put("bounds",JSONArray(listOf(b.left,b.top,b.right,b.bottom))).put("elements",items)
     }
-    private fun gesture(root:AccessibilityNodeInfo,p:JSONObject,swipe:Boolean,callback:(Boolean)->Unit){
+    private fun gesture(root:AccessibilityNodeInfo,p:JSONObject,swipe:Boolean,callback:(Boolean)->Unit,stillAllowed:()->Boolean={true}){
         val b=bounds(root)
         fun point(k:String,l:String):Pair<Float,Float>?{
             val x=p.optDouble(k,Double.NaN);val y=p.optDouble(l,Double.NaN)
@@ -107,6 +107,30 @@ class PhoneAccessibility: AccessibilityService() {
         // Drag uses a slower, continuous touch path (no lifting between start and destination).
         val duration=if(p.optString("action")=="drag")p.optLong("durationMs",900).coerceIn(400L,1800L)
             else if(swipe)p.optLong("durationMs",350).coerceIn(150L,1000L) else 75L
+        if(!stillAllowed()){callback(false);return}
+        // Hold down before dragging, then continue the same touch without lifting.
+        if(p.optString("action")=="drag"){
+            val holdPath=Path().apply{moveTo(start.first,start.second)}
+            val hold=GestureDescription.StrokeDescription(holdPath,0,180,true)
+            val g=GestureDescription.Builder().addStroke(hold).build()
+            val accepted=dispatchGesture(g,object:GestureResultCallback(){
+                override fun onCompleted(gestureDescription:GestureDescription){
+                    try{
+                        val permitted=stillAllowed()
+                        val movement=if(permitted)path else holdPath
+                        val continuation=hold.continueStroke(movement,0,if(permitted)duration else 1L,false)
+                        val sent=dispatchGesture(GestureDescription.Builder().addStroke(continuation).build(),object:GestureResultCallback(){
+                            override fun onCompleted(gestureDescription:GestureDescription){callback(permitted)}
+                            override fun onCancelled(gestureDescription:GestureDescription){callback(false)}
+                        },main)
+                        if(!sent)callback(false)
+                    }catch(_:Exception){callback(false)}
+                }
+                override fun onCancelled(gestureDescription:GestureDescription){callback(false)}
+            },main)
+            if(!accepted)callback(false)
+            return
+        }
         val g=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path,0,duration)).build()
         val ok=dispatchGesture(g,object:GestureResultCallback(){
             override fun onCompleted(gestureDescription:GestureDescription){callback(true)}
@@ -230,7 +254,16 @@ class PhoneAccessibility: AccessibilityService() {
             when {
                 action=="snapshot"&&r.command=="desktop.accessibility" -> finish(snapshot(root))
                 action=="tap"&&r.command=="input.pointer.click" -> gesture(root,p,false,::result)
-                (action=="swipe"||action=="drag")&&r.command=="input.pointer.scroll" -> gesture(root,p,true,::result)
+                (action=="swipe"||action=="drag")&&r.command=="input.pointer.scroll" -> {
+                    val windowId=root.windowId
+                    val originalBounds=bounds(root)
+                    gesture(root,p,true,::result){
+                        val fresh=rootFor(s,r)
+                        val ok=fresh!=null&&fresh.windowId==windowId&&bounds(fresh)==originalBounds
+                        fresh?.recycle()
+                        ok
+                    }
+                }
                 action=="scroll"&&r.command=="input.pointer.scroll" -> {
                     val focus=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                     fun find(n:AccessibilityNodeInfo,depth:Int):AccessibilityNodeInfo?{
