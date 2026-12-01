@@ -189,31 +189,39 @@ function makeServer(client: McpClient) {
 
   server.registerTool("mcpos_android_action", {
     title: "Request an approved Android app action",
-    description: "Target one explicit paired Android device and a locally selected app package. Each request needs a fresh approval on the phone. Snapshot visible UI, tap/swipe in normalized app bounds (0.03–0.97), scroll, replace focused non-sensitive text, press Back/Enter, or launch/switch to an approved app. afterScreenshot asks for separate local consent for one app-window screenshot (Android 14+). Never use on password, payment, security or other sensitive screens.",
+    description: "Target one explicit paired Android device and a locally selected app package. The phone enforces its locally selected Manual or Auto mode. Snapshot visible UI, tap/swipe/drag or batch up to six same-app pointer actions in normalized app bounds (0.03–0.97), scroll, replace focused non-sensitive text, press Back/Enter, or launch/switch to an approved app. afterScreenshot requires local permission for one final app-window screenshot (Android 14+). Never use on password, payment, security or other sensitive screens.",
     annotations: {readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true},
     _meta:{securitySchemes:[{type:"oauth2",scopes:["workspace.read","screen.accessibility","input.pointer","input.keyboard","screen.capture"]}]},
     inputSchema:z.object({
       deviceId:z.string().uuid(),
       packageName:z.string().min(3).max(200).regex(/^[A-Za-z][A-Za-z0-9_.]+$/),
-      action:z.enum(["snapshot","tap","swipe","scroll","text","key","launch"]),
+      action:z.enum(["snapshot","tap","swipe","drag","scroll","batch","text","key","launch"]),
       x:z.number().min(0.03).max(0.97).optional(),y:z.number().min(0.03).max(0.97).optional(),
       endX:z.number().min(0.03).max(0.97).optional(),endY:z.number().min(0.03).max(0.97).optional(),
-      durationMs:z.number().int().min(150).max(1000).optional(),
+      durationMs:z.number().int().min(150).max(1800).optional(),
+       gestureFallback:z.boolean().optional(),
+       steps:z.array(z.object({action:z.enum(["tap","swipe","drag","scroll"]),x:z.number().min(0.03).max(0.97).optional(),y:z.number().min(0.03).max(0.97).optional(),endX:z.number().min(0.03).max(0.97).optional(),endY:z.number().min(0.03).max(0.97).optional(),durationMs:z.number().int().min(150).max(1800).optional(),direction:z.enum(["up","down"]).optional(),gestureFallback:z.boolean().optional()})).min(1).max(6).optional(),
       direction:z.enum(["up","down"]).optional(),text:z.string().min(1).max(200).optional(),
       key:z.enum(["back","enter"]).optional(),afterScreenshot:z.boolean().optional()
     }),
   },async (args)=>{
     const {deviceId,packageName,action,afterScreenshot}=args;
     const denied=(text:string)=>({isError:true,content:[{type:"text" as const,text}]});
-    const mapping={snapshot:["desktop.accessibility","screen.accessibility","screen.accessibility"],tap:["input.pointer.click","input.pointer","input.pointer"],swipe:["input.pointer.scroll","input.pointer","input.pointer"],scroll:["input.pointer.scroll","input.pointer","input.pointer"],text:["input.keyboard.type","input.keyboard","input.keyboard"],key:["input.keyboard.shortcut","input.keyboard","input.keyboard"],launch:["desktop.launch","input.keyboard","apps.launch"]} as const;
+    const mapping={snapshot:["desktop.accessibility","screen.accessibility","screen.accessibility"],tap:["input.pointer.click","input.pointer","input.pointer"],swipe:["input.pointer.scroll","input.pointer","input.pointer"],drag:["input.pointer.scroll","input.pointer","input.pointer"],batch:["input.pointer.scroll","input.pointer","input.pointer"],scroll:["input.pointer.scroll","input.pointer","input.pointer"],text:["input.keyboard.type","input.keyboard","input.keyboard"],key:["input.keyboard.shortcut","input.keyboard","input.keyboard"],launch:["desktop.launch","input.keyboard","apps.launch"]} as const;
     const [command,scope,capability]=mapping[action];
     if(!client.scopes.includes("workspace.read"))return scopeError("workspace.read");
     if(!client.scopes.includes(scope))return scopeError(scope);
     if(afterScreenshot&&!client.scopes.includes("screen.capture"))return scopeError("screen.capture");
     if(packageName.startsWith("com.android.")||packageName==="android"||packageName==="co.mcpos.android"||/permissioncontroller|packageinstaller|launcher/i.test(packageName))return denied("System, security and companion apps cannot be controlled.");
-    if((action==="tap"||action==="swipe")&&(args.x===undefined||args.y===undefined))return denied("Provide x and y relative to the app bounds.");
-    if(action==="swipe"&&(args.endX===undefined||args.endY===undefined))return denied("Provide endX and endY.");
-    if(action==="scroll"&&!args.direction)return denied("Provide scroll direction.");
+    const pointerValid=(step:{action:string;x?:number;y?:number;endX?:number;endY?:number;direction?:string;durationMs?:number})=>{
+      if(step.action==="scroll")return !!step.direction;
+      if(!["tap","swipe","drag"].includes(step.action))return false;
+      if(step.x===undefined||step.y===undefined)return false;
+      if(step.action!=="tap"&&(step.endX===undefined||step.endY===undefined))return false;
+      return step.durationMs===undefined||(step.action==="drag"?step.durationMs>=400&&step.durationMs<=1800:step.durationMs<=1000);
+    };
+    if(action==="batch"?(!args.steps||args.steps.some(step=>!pointerValid(step))):args.steps!==undefined)return denied("Provide one to six valid pointer steps only for batch.");
+    if(["tap","swipe","drag","scroll"].includes(action)&&!pointerValid(args))return denied("Provide valid coordinates, gesture duration or scroll direction.");
     if(action==="text"&&(!args.text||/[\u0000-\u001f\u007f]/.test(args.text)))return denied("Provide printable text.");
     if(action==="key"&&!args.key)return denied("Provide Back or Enter.");
     const entitlement=await checkCommandEntitlement(client.user_id);
@@ -223,14 +231,19 @@ function makeServer(client: McpClient) {
     if(!response.ok)return denied("Could not verify Android availability.");
     const [device]=await response.json();
     if(!device||device.relay_version<4)return denied("No compatible Android control session is online.");
+    if((action==="drag"||action==="batch"||args.gestureFallback)&&device.relay_version<5)return denied("Android 0.2.2 alpha or later is required.");
+    if(afterScreenshot){
+      const screen=await supabaseRest(`mcpos_device_permissions?select=enabled&device_id=eq.${device.id}&capability=eq.screen.capture&limit=1`);
+      if(!screen.ok||!(await screen.json())[0]?.enabled)return denied("Android screenshot sharing is not enabled locally.");
+    }
     const permissions=await supabaseRest(`mcpos_device_permissions?select=enabled&device_id=eq.${device.id}&capability=eq.${capability}&limit=1`);
     if(!permissions.ok||!(await permissions.json())[0]?.enabled)return denied("This Android capability is not enabled locally.");
-    const payload={android:true,package:packageName,action,after:afterScreenshot===true&&action!=="snapshot",x:args.x,y:args.y,endX:args.endX,endY:args.endY,durationMs:args.durationMs,direction:args.direction,text:args.text,key:args.key};
+    const payload={android:true,package:packageName,action,after:afterScreenshot===true&&action!=="snapshot",x:args.x,y:args.y,endX:args.endX,endY:args.endY,durationMs:args.durationMs,direction:args.direction,text:args.text,key:args.key,gestureFallback:args.gestureFallback,steps:args.steps};
     const queued=await supabaseRest("mcpos_device_commands",{method:"POST",headers:{Prefer:"return=representation"},body:JSON.stringify({user_id:client.user_id,mcp_client_id:client.id,...entitlement.billing,device_id:device.id,command,payload,expires_at:new Date(Date.now()+90_000).toISOString()})});
     if(!queued.ok)return queueError(queued);
     const [row]=await queued.json();
     await supabaseRest("mcpos_device_audit",{method:"POST",headers:{Prefer:"return=minimal"},body:JSON.stringify({user_id:client.user_id,device_id:device.id,event_type:"android."+action+".requested",outcome:"success",metadata:{command_id:row.id,client_name:client.client_name}})});
-    return {content:[{type:"text",text:JSON.stringify({commandId:row.id,device:device.device_name,status:"queued",nextStep:"Open the phone's McpOS notification, review and approve the action, then call mcpos_get_command_status. Do not resubmit a pending action."},null,2)}]};
+    return {content:[{type:"text",text:JSON.stringify({commandId:row.id,device:device.device_name,status:"queued",nextStep:"Call mcpos_get_command_status. If the phone is in Manual mode, approve its notification first. Do not resubmit a pending action. Batch results report dispatch, not verified game outcomes."},null,2)}]};
   });
 
   server.registerTool(
