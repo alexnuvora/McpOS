@@ -68,7 +68,7 @@ Deno.serve(async request => {
   const [deviceUpdate, credentialUpdate] = await Promise.all([
     fetch(url + "/rest/v1/mcpos_devices?id=eq." + credential.device_id + "&status=neq.revoked", {
       method: "PATCH", headers: { ...headers, Prefer: "return=minimal" },
-      body: JSON.stringify({ status: "online", last_seen_at: now, relay_version: android ? (localStatus === true && body?.android_controls_enabled === true ? 4 : body?.android_capture_version === 1 && localStatus === true ? 3 : 1) : request.headers.get("x-mcpos-relay-version") === "4" ? 4 : request.headers.get("x-mcpos-relay-version") === "3" ? 3 : 1 }),
+      body: JSON.stringify({ status: "online", last_seen_at: now, relay_version: android ? (localStatus === true && body?.android_controls_enabled === true ? (body?.android_control_version === 2 ? 5 : 4) : body?.android_capture_version === 1 && localStatus === true ? 3 : 1) : request.headers.get("x-mcpos-relay-version") === "4" ? 4 : request.headers.get("x-mcpos-relay-version") === "3" ? 3 : 1 }),
     }),
     fetch(url + "/rest/v1/mcpos_device_credentials?id=eq." + credential.id + "&revoked_at=is.null", {
       method: "PATCH", headers: { ...headers, Prefer: "return=minimal" },
