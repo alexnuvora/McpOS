@@ -78,6 +78,26 @@ test("Android status and capture require a local session; Windows remains the de
   for(const args of [{action:"drag",x:0.5,y:0.5},{...drag,durationMs:200},{action:"batch",steps:[{action:"tap",x:0.5}]},{action:"batch",steps:[]},{action:"batch",steps:Array(7).fill(drag)},{action:"batch",steps:[{action:"text",text:"no"}]},{...batch,deviceId:pc}]){
     assert.equal((await action(args)).isError,true,JSON.stringify(args));
   }
+  const observe={action:"observe",afterScreenshot:true};
+  const region={left:0.1,top:0.2,right:0.6,bottom:0.8,minChanged:0.12};
+  const visualBatch={action:"visual_batch",steps:[{...drag,verifyRegion:region}],afterScreenshot:true};
+  assert.equal((await action(observe)).isError,true);
+  assert.equal((await action(visualBatch)).isError,true);
+  await beat({android_status_enabled:true,android_capture_version:1,android_controls_enabled:true,android_control_version:3});
+  const v6=await admin.from("mcpos_devices").select("relay_version").eq("id",phone).single();assert.ifError(v6.error);assert.equal(v6.data.relay_version,6);
+  for(const [args,expectedCommand] of [[observe,"desktop.accessibility"],[visualBatch,"input.pointer.scroll"]]){
+    const res=await action(args);assert.notEqual(res.isError,true,JSON.stringify(res.content));
+    const id=JSON.parse(res.content[0].text).commandId;
+    const q=await admin.from("mcpos_device_commands").select("command,payload").eq("id",id).single();
+    assert.ifError(q.error);assert.equal(q.data.command,expectedCommand);assert.equal(q.data.payload.action,args.action);assert.equal(q.data.payload.after,true);
+    if(args.steps)assert.deepEqual(q.data.payload.steps,args.steps);
+  }
+  for(const args of [{...observe,afterScreenshot:false},{...visualBatch,afterScreenshot:false},{...visualBatch,steps:[drag]},{...visualBatch,steps:[{...drag,verifyRegion:{...region,right:0.11}}]},{...visualBatch,steps:[{...drag,verifyRegion:{...region,minChanged:0}}]},{...visualBatch,action:"batch"},{...visualBatch,deviceId:pc}]){
+    assert.equal((await action(args)).isError,true,JSON.stringify(args));
+  }
+  await beat({android_status_enabled:true,android_capture_version:0,android_controls_enabled:true,android_control_version:3});
+  assert.equal((await action(observe)).isError,true);
+  assert.equal((await action(visualBatch)).isError,true);
   await beat({android_status_enabled:true,android_capture_version:0,android_controls_enabled:true,android_control_version:2});
   assert.equal((await action(batch)).isError,true);
   await beat({android_status_enabled:true,android_capture_version:0,android_controls_enabled:false});

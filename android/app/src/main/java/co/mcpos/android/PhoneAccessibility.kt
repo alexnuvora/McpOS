@@ -138,6 +138,45 @@ class PhoneAccessibility: AccessibilityService() {
         },main)
         if(!ok)callback(false)
     }
+    private fun visualSample(s:ControlSession,r:LocalRequest,region:JSONObject,windowId:Int,originalBounds:Rect,done:(IntArray?)->Unit){
+        val once=AtomicBoolean(false)
+        fun finish(pixels:IntArray?){if(once.compareAndSet(false,true))done(pixels)}
+        if(Build.VERSION.SDK_INT<34){finish(null);return}
+        val root=rootFor(s,r)
+        val matches=root!=null&&root.windowId==windowId&&bounds(root)==originalBounds
+        root?.recycle()
+        if(!matches){finish(null);return}
+        try{
+            takeScreenshotOfWindow(windowId,mainExecutor,object:TakeScreenshotCallback{
+                override fun onFailure(errorCode:Int){finish(null)}
+                override fun onSuccess(result:ScreenshotResult){
+                    val buffer=result.hardwareBuffer
+                    try{
+                        if(once.get())return
+                        val check=rootFor(s,r)
+                        val ok=check!=null&&check.windowId==windowId&&bounds(check)==originalBounds
+                        check?.recycle()
+                        if(!ok){finish(null);return}
+                        val bitmap=Bitmap.wrapHardwareBuffer(buffer,result.colorSpace)?.copy(Bitmap.Config.ARGB_8888,false)
+                        if(bitmap==null){finish(null);return}
+                        try{
+                            val left=region.optDouble("left");val top=region.optDouble("top")
+                            val right=region.optDouble("right");val bottom=region.optDouble("bottom")
+                            val n=VisualFeedback.GRID
+                            val pixels=IntArray(n*n){i->
+                                val x=((left+(right-left)*((i%n)+0.5)/n)*bitmap.width).toInt().coerceIn(0,bitmap.width-1)
+                                val y=((top+(bottom-top)*((i/n)+0.5)/n)*bitmap.height).toInt().coerceIn(0,bitmap.height-1)
+                                bitmap.getPixel(x,y)
+                            }
+                            finish(pixels)
+                        }finally{bitmap.recycle()}
+                    }catch(_:Exception){finish(null)}finally{buffer.close()}
+                }
+            })
+            main.postDelayed({finish(null)},1800)
+        }catch(_:Exception){finish(null)}
+    }
+
     internal fun execute(s:ControlSession,r:LocalRequest,after:Boolean,done:(JSONObject,String?)->Unit){
         val once=AtomicBoolean(false)
         fun finish(value:JSONObject=JSONObject(),error:String?=null){if(once.compareAndSet(false,true))done(value,error)}
@@ -145,7 +184,9 @@ class PhoneAccessibility: AccessibilityService() {
         if(!s.valid(r)||!s.allowedPackage(pkg)||instance!==this){finish(error="Local permission unavailable.");return}
         val p=r.payload
         val action=p.optString("action")
-        if(action=="batch"&&r.command=="input.pointer.scroll"){
+        val guarded=action=="visual_batch"
+        if((guarded||action=="batch")&&r.command=="input.pointer.scroll"){
+            if(guarded&&(!after||Build.VERSION.SDK_INT<34)){finish(error="Visual verification requires Android 14+ and approved app screenshot sharing.");return}
             val steps=p.optJSONArray("steps")
             if(steps==null||steps.length() !in 1..6){finish(error="Invalid batch length.");return}
             val parsed=(0 until steps.length()).mapNotNull{steps.optJSONObject(it)}
@@ -156,10 +197,17 @@ class PhoneAccessibility: AccessibilityService() {
                 if(a=="scroll")step.optString("direction") !in setOf("up","down")
                 else !coord(step,"x")||!coord(step,"y")||(a!="tap"&&(!coord(step,"endX")||!coord(step,"endY")))
             }){finish(error="Invalid batch step.");return}
+            if(guarded&&parsed.any{step->
+                val v=step.optJSONObject("verifyRegion")
+                v==null||!VisualFeedback.validRegion(v.optDouble("left"),v.optDouble("top"),v.optDouble("right"),v.optDouble("bottom"),v.optDouble("minChanged",0.12))
+            }){finish(error="Each visual step needs a valid verification region.");return}
             val results=JSONArray()
+            var verifiedCount=0
+            var dispatchedCount=0
             fun endBatch(ok:Boolean,reason:String?=null,last:JSONObject?=null){
-                val out=JSONObject().put("platform","android").put("package",pkg).put("action","batch")
-                    .put("completed",ok).put("steps_completed",results.length()).put("step_count",parsed.size).put("steps",results)
+                val out=JSONObject().put("platform","android").put("package",pkg).put("action",action)
+                    .put("completed",ok).put("steps_completed",if(guarded)verifiedCount else results.length()).put("steps_dispatched",dispatchedCount)
+                    .put("visual_verification",guarded).put("steps_verified",verifiedCount).put("step_count",parsed.size).put("steps",results)
                 if(reason!=null)out.put("stopped_reason",reason)
                 if(last!=null)for(k in listOf("image_base64","mime_type","width","height","screenshot"))if(last.has(k))out.put(k,last.get(k))
                 finish(out)
@@ -180,12 +228,56 @@ class PhoneAccessibility: AccessibilityService() {
                     val actionName=step.optString("action")
                     val payload=JSONObject(step.toString()).put("android",true).put("package",pkg)
                     val sub=LocalRequest(r.id,if(actionName=="tap")"input.pointer.click" else "input.pointer.scroll",payload,r.expiry)
-                    execute(s,sub,after&&i==parsed.lastIndex){value,error->
-                        if(error!=null){endBatch(false,error);return@execute}
-                        results.put(JSONObject().put("index",i).put("action",actionName).put("dispatched",value.optBoolean("dispatched")))
-                        if(i==parsed.lastIndex)endBatch(true,last=value)
-                        else main.postDelayed({next(i+1)},200)
+                    fun finishVisual(ok:Boolean,reason:String?=null){
+                        if(!s.valid(r)){endBatch(false,"Session ended.");return}
+                        // Only final app-window screenshot leaves the phone.
+                        s.reauthorizeStep(r){allowed->
+                            if(!allowed){endBatch(false,"Authorization ended.");return@reauthorizeStep}
+                            val observe=LocalRequest(r.id,"desktop.accessibility",JSONObject().put("android",true).put("package",pkg).put("action","observe"),r.expiry)
+                            execute(s,observe,true){value,error->endBatch(ok,reason?:error,last=value)}
+                        }
                     }
+                    fun perform(before:IntArray?=null){
+                        if(!s.valid(r)){endBatch(false,"Session ended.");return}
+                        execute(s,sub,!guarded&&after&&i==parsed.lastIndex){value,error->
+                            if(error!=null){if(guarded)finishVisual(false,error) else endBatch(false,error);return@execute}
+                            dispatchedCount++
+                            val item=JSONObject().put("index",i).put("action",actionName).put("dispatched",value.optBoolean("dispatched"))
+                            results.put(item)
+                            if(!guarded){
+                                if(i==parsed.lastIndex)endBatch(true,last=value)
+                                else main.postDelayed({next(i+1)},200)
+                                return@execute
+                            }
+                            val region=step.getJSONObject("verifyRegion")
+                            fun compare(attempt:Int){
+                                visualSample(s,r,region,originalWindow,originalBounds){pixels->
+                                    if(pixels==null||before==null){item.put("verified",false);finishVisual(false,"Verification capture unavailable.");return@visualSample}
+                                    val fraction=VisualFeedback.changedFraction(before,pixels)
+                                    item.put("changed_fraction",fraction)
+                                    if(fraction>=region.optDouble("minChanged",0.12)){
+                                        item.put("verified",true);verifiedCount++
+                                        if(i==parsed.lastIndex)finishVisual(true)
+                                        else main.postDelayed({next(i+1)},350)
+                                    }else if(attempt<3&&s.valid(r))main.postDelayed({compare(attempt+1)},450)
+                                    else{item.put("verified",false);finishVisual(false,"Expected region did not change sufficiently.")}
+                                }
+                            }
+                            main.postDelayed({compare(1)},450)
+                        }
+                    }
+                    if(guarded){
+                        visualSample(s,r,step.getJSONObject("verifyRegion"),originalWindow,originalBounds){before->
+                            if(before==null){endBatch(false,"Baseline capture unavailable.");return@visualSample}
+                            s.reauthorizeStep(r){allowed->
+                                if(!allowed){endBatch(false,"Authorization ended.");return@reauthorizeStep}
+                                val currentRoot=rootFor(s,r)
+                                val same=currentRoot!=null&&currentRoot.windowId==originalWindow&&bounds(currentRoot)==originalBounds
+                                currentRoot?.recycle()
+                                if(same)perform(before) else endBatch(false,"Target changed before action.")
+                            }
+                        }
+                    }else perform()
                 }
             }
             next(0)
@@ -193,7 +285,7 @@ class PhoneAccessibility: AccessibilityService() {
         }
         fun result(ok:Boolean){
             if(!ok){finish(error="Action was not performed.");return}
-            val value=JSONObject().put("platform","android").put("package",pkg).put("action",action).put("dispatched",true)
+            val value=JSONObject().put("platform","android").put("package",pkg).put("action",action).put("dispatched",action!="observe")
             // Screenshots are optional, explicitly approved, app-window-only, and never used as a fallback on older Android.
             if(!after){finish(value);return}
             main.postDelayed({
@@ -235,6 +327,12 @@ class PhoneAccessibility: AccessibilityService() {
                     main.postDelayed({finish(value.put("screenshot","Timed out"))},3500)
                 }catch(_:Exception){finish(value.put("screenshot","Unavailable"))}
             },350)
+        }
+        if(action=="observe"&&r.command=="desktop.accessibility"){
+            if(!after){finish(error="App screenshot sharing is not approved.");return}
+            val root=rootFor(s,r)
+            if(root==null){finish(error="The approved app is not active, is sensitive, or could not be inspected.");return}
+            root.recycle();result(true);return
         }
         if(action=="launch"&&r.command=="desktop.launch"){
             try{
