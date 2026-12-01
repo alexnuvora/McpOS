@@ -29,13 +29,16 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const result = await getDeviceAccount(request);
   if ("response" in result) return result.response;
-  let body: { device_name?: unknown };
+  let body: { device_name?: unknown; platform?: unknown };
   try { body = await request.json(); } catch { return NextResponse.json({ error: "Invalid request body." }, { status: 400 }); }
   const deviceName = typeof body.device_name === "string" ? body.device_name.trim() : "";
   if (deviceName.length < 1 || deviceName.length > 120) {
     return NextResponse.json({ error: "Device name must be between 1 and 120 characters." }, { status: 400 });
   }
 
+  const platform = body.platform ?? "windows";
+  if (platform !== "windows" && platform !== "android") return NextResponse.json({error:"Unsupported device platform."},{status:400});
+  if (platform === "android" && process.env.MCPOS_ANDROID_ALPHA_ENABLED !== "true") return NextResponse.json({error:"Android alpha pairing is not enabled."},{status:403});
   const code = newPairingCode();
   const codeHash = createHash("sha256").update(code).digest("hex");
   const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString();
@@ -46,6 +49,7 @@ export async function POST(request: NextRequest) {
       user_id: result.account.userId,
       code_hash: codeHash,
       device_name: deviceName,
+      ...(platform === "android" ? {platform} : {}),
       expires_at: expiresAt,
     }),
   });
@@ -53,7 +57,7 @@ export async function POST(request: NextRequest) {
     console.error("McpOS pairing-code insert failed:", insert.status, (await insert.text()).slice(0, 300));
     return NextResponse.json({ error: "Could not create a pairing code. Try again." }, { status: 503 });
   }
-  return NextResponse.json({ code, expires_at: expiresAt, device_name: deviceName }, {
+  return NextResponse.json({ code, expires_at: expiresAt, device_name: deviceName, platform }, {
     headers: { "Cache-Control": "no-store" },
   });
 }
