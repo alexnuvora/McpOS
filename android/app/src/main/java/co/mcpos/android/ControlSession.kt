@@ -29,7 +29,9 @@ class ControlSession:Service(){
     @Volatile private var executing=false
     private val notifications get()=getSystemService(NotificationManager::class.java)
     internal fun valid(r:LocalRequest)=active && current===this && System.currentTimeMillis()<r.expiry && SystemClock.elapsedRealtime()<deadline && notifications.areNotificationsEnabled() && !getSystemService(KeyguardManager::class.java).isDeviceLocked
-    internal fun allowedPackage(pkg:String)=controls && pkg in allowed && !pkg.startsWith("com.android.") && pkg!="android" && pkg!=packageName && pkg!="com.google.android.permissioncontroller" && pkg!="com.samsung.android.packageinstaller"
+    internal fun allowedPackage(pkg:String)=controls && pkg in allowed && !pkg.startsWith("com.android.") && !pkg.contains("launcher",ignoreCase=true) && !pkg.contains("permissioncontroller",ignoreCase=true) && !pkg.contains("packageinstaller",ignoreCase=true) && pkg!="android" && pkg!=packageName && pkg!="com.google.android.permissioncontroller" && pkg!="com.samsung.android.packageinstaller"
+    internal fun captureValid()=active && current===this && SystemClock.elapsedRealtime()<deadline && notifications.areNotificationsEnabled() && !getSystemService(KeyguardManager::class.java).isDeviceLocked
+    internal fun captureFinished(){executing=false}
     internal fun status()=if(active) "Connected • background session active" else "Connection stopped"
     private fun canControl()=controls && PhoneAccessibility.instance!=null && allowed.isNotEmpty()
     override fun onBind(intent:Intent?):IBinder?=null
@@ -119,16 +121,16 @@ class ControlSession:Service(){
                 if(!authorized||!valid(r)){executing=false;return@postDelayed}
                 val access=PhoneAccessibility.instance
                 if(access==null){complete(r,JSONObject(),"Accessibility is not enabled.");return@postDelayed}
-                access.execute(this,r,after&&r.payload.optBoolean("after")){result,error->complete(r,result,error)}
+                access.execute(this,r,after&&share&&r.payload.optBoolean("after")){result,error->complete(r,result,error)}
             },850)
         }
     }
     internal fun takeCapture(id:String,consent:Intent,activity:Activity){
         val r=pending?.takeIf{it.id==id&&it.command=="screen.capture"}?:return
         if(!valid(r)||!share){deny(id);return}
-        pending=null;notifications.cancel(802)
+        pending=null;executing=true;notifications.cancel(802)
         val launch=Intent(activity,OneShotCaptureService::class.java).putExtra("command_id",id).putExtra("expires_at",r.expiry).putExtra("consent",consent).putExtra("requires_session",true)
-        runCatching{activity.startForegroundService(launch)}
+        runCatching{activity.startForegroundService(launch)}.onFailure{executing=false}
     }
     private fun complete(r:LocalRequest,result:JSONObject,error:String?){
         val d=credential
