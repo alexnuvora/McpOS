@@ -1,0 +1,154 @@
+package co.mcpos.android
+
+import android.app.*
+import android.content.*
+import android.content.pm.ServiceInfo
+import android.os.*
+import org.json.JSONObject
+import java.util.concurrent.Executors
+
+internal data class LocalRequest(val id:String,val command:String,val payload:JSONObject,val expiry:Long)
+
+class ControlSession:Service(){
+    companion object {
+        @Volatile internal var current:ControlSession?=null
+        @Volatile internal var pending:LocalRequest?=null
+        internal const val STOP="co.mcpos.android.STOP_SESSION"
+        internal const val CHANNEL="mcpos_session"
+        internal const val REQUEST_CHANNEL="mcpos_requests"
+    }
+    private val main=Handler(Looper.getMainLooper())
+    private val worker=Executors.newSingleThreadExecutor()
+    private val relay=Relay()
+    @Volatile private var active=false
+    @Volatile private var credential:DeviceCredential?=null
+    private var deadline=0L
+    private var share=false
+    private var controls=false
+    private var allowed=emptySet<String>()
+    @Volatile private var executing=false
+    private val notifications get()=getSystemService(NotificationManager::class.java)
+    internal fun valid(r:LocalRequest)=active && current===this && System.currentTimeMillis()<r.expiry && SystemClock.elapsedRealtime()<deadline && notifications.areNotificationsEnabled() && !getSystemService(KeyguardManager::class.java).isDeviceLocked
+    internal fun allowedPackage(pkg:String)=controls && pkg in allowed && !pkg.startsWith("com.android.") && pkg!="android" && pkg!=packageName && pkg!="com.google.android.permissioncontroller" && pkg!="com.samsung.android.packageinstaller"
+    internal fun status()=if(active) "Connected • background session active" else "Connection stopped"
+    private fun canControl()=controls && PhoneAccessibility.instance!=null && allowed.isNotEmpty()
+    override fun onBind(intent:Intent?):IBinder?=null
+    override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
+        if(intent?.action==STOP){end();return START_NOT_STICKY}
+        if(active)return START_NOT_STICKY
+        if(!notifications.areNotificationsEnabled()){stopSelf();return START_NOT_STICKY}
+        notifications.createNotificationChannel(NotificationChannel(CHANNEL,"McpOS connection",NotificationManager.IMPORTANCE_LOW))
+        notifications.createNotificationChannel(NotificationChannel(REQUEST_CHANNEL,"McpOS action approvals",NotificationManager.IMPORTANCE_HIGH))
+        if(notifications.getNotificationChannel(CHANNEL)?.importance==NotificationManager.IMPORTANCE_NONE){stopSelf();return START_NOT_STICKY}
+        val open=PendingIntent.getActivity(this,100,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val stop=PendingIntent.getService(this,101,Intent(this,ControlSession::class.java).setAction(STOP),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val notification=Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_manage).setContentTitle("McpOS connected")
+            .setContentText("Private session • expires in 30 minutes • stop any time").setContentIntent(open).setOngoing(true)
+            .addAction(Notification.Action.Builder(null,"Stop",stop).build()).build()
+        try{if(Build.VERSION.SDK_INT>=34)startForeground(801,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) else startForeground(801,notification)}
+        catch(_:Exception){stopSelf();return START_NOT_STICKY}
+        credential=runCatching{CredentialVault(this).load()}.getOrNull()
+        if(credential==null){stopSelf();return START_NOT_STICKY}
+        allowed=intent?.getStringArrayListExtra("allowed")?.toSet()?:emptySet()
+        controls=intent?.getBooleanExtra("controls",false)==true
+        share=intent?.getBooleanExtra("share",false)==true
+        deadline=SystemClock.elapsedRealtime()+30*60*1000
+        active=true;current=this
+        main.post(poll)
+        return START_NOT_STICKY
+    }
+    private val poll=object:Runnable{
+        override fun run(){
+            if(!active)return
+            if(SystemClock.elapsedRealtime()>=deadline || !notifications.areNotificationsEnabled() || notifications.getNotificationChannel(CHANNEL)?.importance==NotificationManager.IMPORTANCE_NONE){end();return}
+            val d=credential?:return
+            val r=pending
+            if(r!=null && !valid(r) && !executing){pending=null;notifications.cancel(802)}
+            worker.execute {
+                try{
+                    if(!active)return@execute
+                    val ready=canControl() && !getSystemService(KeyguardManager::class.java).isDeviceLocked && notifications.getNotificationChannel(REQUEST_CHANNEL)?.importance!=NotificationManager.IMPORTANCE_NONE
+                    val beat=relay.call("device-heartbeat",JSONObject().put("android_status_enabled",true).put("android_capture_version",if(share)1 else 0).put("android_controls_enabled",ready),d.token)
+                    check(beat.optString("device_id")==d.id)
+                    if(active && pending==null && !executing){
+                        val q=relay.call("device-poll",token=d.token).optJSONObject("command")
+                        if(q!=null){
+                            val req=LocalRequest(q.getString("id"),q.getString("command"),q.optJSONObject("payload")?:JSONObject(),java.time.Instant.parse(q.getString("expires_at")).toEpochMilli())
+                            if(req.command=="desktop.status"){
+                                if(active && authorize(req,d)){
+                                    val list=mutableListOf("desktop.status")
+                                    if(share)list.add("screen.capture")
+                                    if(ready)list.addAll(listOf("android.snapshot","android.tap","android.swipe","android.scroll","android.text","android.key","android.launch"))
+                                    send(req,d,JSONObject().put("platform","android").put("paired",true).put("connected",true).put("agent_version",BuildConfig.VERSION_NAME).put("execution_enabled",ready).put("allowed_packages",org.json.JSONArray(allowed)).put("supported_commands",org.json.JSONArray(list)))
+                                }
+                            }else if(valid(req) && ((req.command=="screen.capture"&&share)||(ready&&req.payload.optBoolean("android")&&allowedPackage(req.payload.optString("package"))))){
+                                main.post{if(valid(req)&&pending==null){pending=req;notifyRequest(req)}}
+                            }else if(active && authorize(req,d)){send(req,d,JSONObject(),"Unsupported or unavailable local permission.")}
+                        }
+                    }
+                }catch(e:RelayFailure){if(e.status==401)main.post{end()}}catch(_:Exception){}
+                main.post{if(active)main.postDelayed(this,3000)}
+            }
+        }
+    }
+    private fun notifyRequest(r:LocalRequest){
+        val open=PendingIntent.getActivity(this,102,Intent(this,ApprovalActivity::class.java).putExtra("id",r.id),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        notifications.notify(802,Notification.Builder(this,REQUEST_CHANNEL).setSmallIcon(android.R.drawable.ic_menu_info_details).setContentTitle("McpOS approval required")
+            .setContentText("Review a requested action before it expires").setContentIntent(open).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build())
+    }
+    private fun authorize(r:LocalRequest,d:DeviceCredential)=valid(r)&&relay.call("device-poll",JSONObject().put("authorize_command_id",r.id),d.token).optBoolean("authorized")&&valid(r)
+    private fun send(r:LocalRequest,d:DeviceCredential,result:JSONObject,error:String?=null){
+        val body=JSONObject().put("command_id",r.id).put("result",result)
+        if(error!=null)body.put("error_message",error)
+        relay.call("device-result",body,d.token)
+    }
+    internal fun deny(id:String){
+        val r=pending?.takeIf{it.id==id}?:return
+        pending=null;notifications.cancel(802)
+        val d=credential?:return
+        worker.execute{runCatching{if(authorize(r,d))send(r,d,JSONObject(),"The user denied the command.")}}
+    }
+    internal fun approved(id:String,after:Boolean){
+        val r=pending?.takeIf{it.id==id}?:return
+        if(!valid(r)||!allowedPackage(r.payload.optString("package"))){deny(id);return}
+        pending=null;executing=true;notifications.cancel(802)
+        val d=credential?:return
+        worker.execute{
+            val authorized=runCatching{authorize(r,d)}.getOrDefault(false)
+            main.postDelayed({
+                if(!authorized||!valid(r)){executing=false;return@postDelayed}
+                val access=PhoneAccessibility.instance
+                if(access==null){complete(r,JSONObject(),"Accessibility is not enabled.");return@postDelayed}
+                access.execute(this,r,after&&r.payload.optBoolean("after")){result,error->complete(r,result,error)}
+            },850)
+        }
+    }
+    internal fun takeCapture(id:String,consent:Intent,activity:Activity){
+        val r=pending?.takeIf{it.id==id&&it.command=="screen.capture"}?:return
+        if(!valid(r)||!share){deny(id);return}
+        pending=null;notifications.cancel(802)
+        val launch=Intent(activity,OneShotCaptureService::class.java).putExtra("command_id",id).putExtra("expires_at",r.expiry).putExtra("consent",consent).putExtra("requires_session",true)
+        runCatching{activity.startForegroundService(launch)}
+    }
+    private fun complete(r:LocalRequest,result:JSONObject,error:String?){
+        val d=credential
+        if(d==null||!active){executing=false;return}
+        worker.execute{
+            runCatching{if(authorize(r,d))send(r,d,result,error)}
+            main.post{executing=false}
+        }
+    }
+    private fun end(){
+        active=false;pending=null;notifications.cancel(802);main.removeCallbacksAndMessages(null)
+        stopService(Intent(this,OneShotCaptureService::class.java))
+        stopSelf()
+    }
+    override fun onDestroy(){
+        active=false;pending=null;if(current===this)current=null
+        main.removeCallbacksAndMessages(null);notifications.cancel(802)
+        stopService(Intent(this,OneShotCaptureService::class.java))
+        val d=credential
+        if(d!=null&&!worker.isShutdown)worker.execute{runCatching{relay.call("device-heartbeat",JSONObject().put("android_status_enabled",false),d.token)}}
+        worker.shutdown();stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy()
+    }
+}
