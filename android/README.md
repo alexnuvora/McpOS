@@ -1,11 +1,12 @@
-# McpOS Android Companion — 0.1.1 alpha
-Private development build for Android 10+ (API 29), Kotlin, target API 35. Existing Android pairing codes remain platform-specific.
+# McpOS Android 0.2.0 alpha — private testing
 
-## Status session
-Pair via the dashboard's Android option. Press Start foreground connection. The authenticated heartbeat enables the status-only capability for this Android device; leaving the app stops polling and attempts to clear permission and mark offline. Network failure can delay the offline indicator; no local action is accepted after stopping.
+Android 10+ companion. Pair with an Android code from the dashboard. Start a visible, user-initiated background session (30 minutes maximum; no boot restart). Android may terminate the session; stop via the persistent notification or app. Notification permission is mandatory.
 
-## One screenshot per explicit request
-Enable screenshot requests before starting the session and grant notification permission. AI must target the Android device ID. Approve the specific request in McpOS, then choose a screen or app in the Android system consent UI. The visible foreground service takes one frame, releases MediaProjection, rechecks command authorization, then returns a JPEG. Notification Stop cancels pending capture. Secure/protected content may be blank or unavailable; no bypass. The session stops when leaving the companion. Restart it to accept another request.
+## Optional approved app control
+Select up to five non-sensitive launcher apps in McpOS. Enable the optional McpOS accessibility service in Android Settings, then tick app controls and start the session. Every action needs a fresh approval via its notification. Review the exact action and package; return to the selected app. No silent or unattended accessibility execution. Locked devices, system/permission/installer UI, sensitive/password nodes and mismatched active packages are refused. Accessibility classification is not a guarantee against exposing sensitive content: never select banking, authentication or private apps. Turn the service off in Android Settings when finished.
 
-## Limitations
-No touch, text, accessibility inspection, app launching or unattended background control in this version. Requires updated server and APK; actual Samsung capture and consent still need device testing. Debug APK builds can use different signing certificates; if Android refuses an update, revoke the old phone in the dashboard before uninstalling and re-pair the new installation. Do not disable security protections. Stable owner-controlled release signing is needed before wider distribution.
+The explicit `mcpos_android_action` tool supports snapshot (bounded visible labels, classes and bounds), tap/swipe (coordinates relative to target app), scroll up/down, replace focused non-password text, Back/Enter, and launch/switch to selected apps. It returns a command ID for status retrieval; do not retry pending actions. Windows tools remain Windows-only by default.
+
+Enable screenshot requests for standalone MediaProjection screenshots. For action screenshots on Android 14+, the AI may request a screenshot and the phone user must tick the separate screenshot checkbox on that approval. It captures only the approved app window, if still active and not protected by Android. Older Android versions report unavailable. An action may dispatch without achieving the intended outcome; confirm results visually.
+
+Private debug APK only: signing may differ between CI runs, requiring reinstall and re-pairing. Android app-store accessibility and foreground-service policy review, stable signing, on-device validation and production rollout remain outstanding. Do not bypass OS restrictions.
