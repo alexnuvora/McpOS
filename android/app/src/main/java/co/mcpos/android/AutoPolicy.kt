@@ -1,0 +1,14 @@
+package co.mcpos.android
+
+/** Deliberately narrow: local app selection and an explicit Auto session are both required. */
+internal object AutoPolicy {
+    private val actions=mapOf(
+        "snapshot" to "desktop.accessibility",
+        "tap" to "input.pointer.click",
+        "swipe" to "input.pointer.scroll",
+        "scroll" to "input.pointer.scroll",
+        "launch" to "desktop.launch"
+    )
+    fun approve(enabled:Boolean,command:String,android:Boolean,allowedPackage:Boolean,action:String):Boolean =
+        enabled && android && allowedPackage && actions[action]==command
+}
