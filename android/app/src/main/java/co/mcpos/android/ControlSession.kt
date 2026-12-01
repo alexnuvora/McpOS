@@ -81,7 +81,7 @@ class ControlSession:Service(){
                     val ready=canControl() && !getSystemService(KeyguardManager::class.java).isDeviceLocked && notifications.getNotificationChannel(REQUEST_CHANNEL)?.importance!=NotificationManager.IMPORTANCE_NONE
                     val now=SystemClock.elapsedRealtime()
                     if(lastReady!=ready||now-lastHeartbeat>=12000){
-                        val beat=relay.call("device-heartbeat",JSONObject().put("android_status_enabled",true).put("android_capture_version",if(share)1 else 0).put("android_controls_enabled",ready),d.token)
+                        val beat=relay.call("device-heartbeat",JSONObject().put("android_status_enabled",true).put("android_capture_version",if(share)1 else 0).put("android_controls_enabled",ready).put("android_control_version",2),d.token)
                         check(beat.optString("device_id")==d.id)
                         lastHeartbeat=now;lastReady=ready
                     }
