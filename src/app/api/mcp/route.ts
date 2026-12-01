@@ -139,7 +139,7 @@ function makeServer(client: McpClient) {
     "mcpos_request_desktop_status",
     {
       title: "Request desktop status",
-      description: "Ask one online, paired Windows companion for a non-sensitive status snapshot. This is read-only. The device must have desktop.status enabled. Returns a command ID; call mcpos_get_command_status to retrieve the result.",
+      description: "Ask one online paired companion for a non-sensitive status snapshot. Pass the explicit Android device ID; the default remains Windows. This is read-only. The device must have desktop.status enabled. Returns a command ID; call mcpos_get_command_status to retrieve the result.",
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       _meta: { securitySchemes: [{ type: "oauth2", scopes: ["desktop.status"] }] },
       inputSchema: z.object({ deviceId: z.string().uuid().optional() }),
@@ -190,8 +190,8 @@ function makeServer(client: McpClient) {
   server.registerTool(
     "mcpos_capture_screen",
     {
-      title: "Capture Windows screen",
-      description: "Request one JPEG screenshot from the paired Windows computer. Requires the screen.capture scope and either the visible local screen-capture consent switch or an active Windows automation session that explicitly allows captures. With an updated companion, use listDisplays to enumerate monitor IDs or displayId to capture one monitor. Defaults to the primary monitor.",
+      title: "Capture device screen",
+      description: "Request one JPEG screenshot from a paired device. Android requires explicit deviceId, a compatible companion and fresh local approval plus Android system screen-sharing consent. Windows remains the default. Requires the screen.capture scope and either the visible local screen-capture consent switch or an active Windows automation session that explicitly allows captures. With an updated companion, use listDisplays to enumerate monitor IDs or displayId to capture one monitor. Defaults to the primary monitor.",
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       _meta: { securitySchemes: [{ type: "oauth2", scopes: ["screen.capture"] }] },
       inputSchema: z.object({ deviceId: z.string().uuid().optional(), listDisplays: z.boolean().optional(), windowId:z.array(z.number().int()).min(1).max(32).optional(), crop:crop.optional(), jpegQuality:z.number().int().min(25).max(90).optional(), displayId: z.number().int().nonnegative().optional() }),
@@ -200,12 +200,13 @@ function makeServer(client: McpClient) {
       if (!client.scopes.includes("screen.capture")) return scopeError("screen.capture");
       const entitlement = await checkCommandEntitlement(client.user_id);
       if (entitlement.status !== "allowed") return { content: [{ type: "text" as const, text: entitlement.status === "subscription_required" ? "An active McpOS subscription is required to request desktop commands. Manage your plan in the McpOS dashboard." : "Subscription verification is temporarily unavailable. No desktop command was queued." }], isError: true };
-      const filter = deviceId ? `&id=eq.${deviceId}` : "";
+      const filter = deviceId ? `&id=eq.${deviceId}` : "&platform=eq.windows";
       const recentCutoff = new Date(Date.now() - 90_000).toISOString();
-      const devicesResponse = await supabaseRest(`mcpos_devices?select=id,device_name,status,last_seen_at,relay_version&platform=eq.windows&user_id=eq.${client.user_id}&status=eq.online&last_seen_at=gte.${recentCutoff}${filter}&order=last_seen_at.desc&limit=1`);
+      const devicesResponse = await supabaseRest(`mcpos_devices?select=id,device_name,platform,status,last_seen_at,relay_version&user_id=eq.${client.user_id}&status=eq.online&last_seen_at=gte.${recentCutoff}${filter}&order=last_seen_at.desc&limit=1`);
       if (!devicesResponse.ok) return { content: [{ type: "text", text: "Could not check device availability." }], isError: true };
       const [device] = await devicesResponse.json();
-      if (!device) return { content: [{ type: "text", text: "No matching Windows device is currently online." }], isError: true };
+      if (!device) return { content: [{ type: "text", text: "No matching device is currently online." }], isError: true };
+      if (device.platform === "android" && (device.relay_version < 3 || listDisplays || displayId !== undefined || windowId || crop || jpegQuality)) return {isError:true,content:[{type:"text",text:"Android requires an updated companion with a locally enabled screenshot session; Windows-only capture options are not supported."}]};
       if ((windowId || crop || jpegQuality) && !(device.relay_version >= 4)) return {isError:true,content:[{type:"text",text:"Window capture, crop and JPEG quality require Desktop 0.2.6."}]};
       if (windowId && (displayId !== undefined || listDisplays)) return {isError:true,content:[{type:"text",text:"Choose a window or a display."}]};
       if ((listDisplays || displayId !== undefined) && device.relay_version < 3) return { isError: true, content: [{ type: "text", text: "Monitor selection requires McpOS Desktop 0.2.3 or later." }] };
@@ -220,7 +221,7 @@ function makeServer(client: McpClient) {
         method: "POST", headers: { Prefer: "return=minimal" },
         body: JSON.stringify({ user_id: client.user_id, device_id: device.id, event_type: "screen.capture.requested", outcome: "success", metadata: { command_id: command.id, client_name: client.client_name } }),
       });
-      return { content: [{ type: "text", text: JSON.stringify({ commandId: command.id, device: device.device_name, status: "queued", consentRequired: "Enable the local screen-capture switch, or start an active Windows automation session that explicitly allows screen captures.", nextStep: "Call mcpos_get_command_status with this commandId to retrieve the screenshot." }, null, 2) }] };
+      return { content: [{ type: "text", text: JSON.stringify({ commandId: command.id, device: device.device_name, status: "queued", consentRequired: device.platform === "android" ? "Approve this specific request in the Android companion, then approve the system screen-sharing prompt." : "Enable the local screen-capture switch, or start an active Windows automation session that explicitly allows screen captures.", nextStep: "Call mcpos_get_command_status with this commandId to retrieve the screenshot." }, null, 2) }] };
     },
   );
   server.registerTool(
