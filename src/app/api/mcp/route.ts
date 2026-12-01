@@ -187,6 +187,52 @@ function makeServer(client: McpClient) {
     },
   );
 
+  server.registerTool("mcpos_android_action", {
+    title: "Request an approved Android app action",
+    description: "Target one explicit paired Android device and a locally selected app package. Each request needs a fresh approval on the phone. Snapshot visible UI, tap/swipe in normalized app bounds (0.03–0.97), scroll, replace focused non-sensitive text, press Back/Enter, or launch/switch to an approved app. afterScreenshot asks for separate local consent for one app-window screenshot (Android 14+). Never use on password, payment, security or other sensitive screens.",
+    annotations: {readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true},
+    _meta:{securitySchemes:[{type:"oauth2",scopes:["workspace.read","screen.accessibility","input.pointer","input.keyboard","screen.capture"]}]},
+    inputSchema:z.object({
+      deviceId:z.string().uuid(),
+      packageName:z.string().min(3).max(200).regex(/^[A-Za-z][A-Za-z0-9_.]+$/),
+      action:z.enum(["snapshot","tap","swipe","scroll","text","key","launch"]),
+      x:z.number().min(0.03).max(0.97).optional(),y:z.number().min(0.03).max(0.97).optional(),
+      endX:z.number().min(0.03).max(0.97).optional(),endY:z.number().min(0.03).max(0.97).optional(),
+      durationMs:z.number().int().min(150).max(1000).optional(),
+      direction:z.enum(["up","down"]).optional(),text:z.string().min(1).max(200).optional(),
+      key:z.enum(["back","enter"]).optional(),afterScreenshot:z.boolean().optional()
+    }),
+  },async (args)=>{
+    const {deviceId,packageName,action,afterScreenshot}=args;
+    const denied=(text:string)=>({isError:true,content:[{type:"text" as const,text}]});
+    const mapping={snapshot:["desktop.accessibility","screen.accessibility","screen.accessibility"],tap:["input.pointer.click","input.pointer","input.pointer"],swipe:["input.pointer.scroll","input.pointer","input.pointer"],scroll:["input.pointer.scroll","input.pointer","input.pointer"],text:["input.keyboard.type","input.keyboard","input.keyboard"],key:["input.keyboard.shortcut","input.keyboard","input.keyboard"],launch:["desktop.launch","input.keyboard","apps.launch"]} as const;
+    const [command,scope,capability]=mapping[action];
+    if(!client.scopes.includes("workspace.read"))return scopeError("workspace.read");
+    if(!client.scopes.includes(scope))return scopeError(scope);
+    if(afterScreenshot&&!client.scopes.includes("screen.capture"))return scopeError("screen.capture");
+    if(packageName.startsWith("com.android.")||packageName==="android"||packageName==="co.mcpos.android"||/permissioncontroller|packageinstaller|launcher/i.test(packageName))return denied("System, security and companion apps cannot be controlled.");
+    if((action==="tap"||action==="swipe")&&(args.x===undefined||args.y===undefined))return denied("Provide x and y relative to the app bounds.");
+    if(action==="swipe"&&(args.endX===undefined||args.endY===undefined))return denied("Provide endX and endY.");
+    if(action==="scroll"&&!args.direction)return denied("Provide scroll direction.");
+    if(action==="text"&&(!args.text||/[\u0000-\u001f\u007f]/.test(args.text)))return denied("Provide printable text.");
+    if(action==="key"&&!args.key)return denied("Provide Back or Enter.");
+    const entitlement=await checkCommandEntitlement(client.user_id);
+    if(entitlement.status!=="allowed")return denied("An active McpOS subscription or valid entitlement is required.");
+    const cutoff=new Date(Date.now()-90_000).toISOString();
+    const response=await supabaseRest(`mcpos_devices?select=id,device_name,relay_version&platform=eq.android&id=eq.${deviceId}&user_id=eq.${client.user_id}&status=eq.online&last_seen_at=gte.${cutoff}&limit=1`);
+    if(!response.ok)return denied("Could not verify Android availability.");
+    const [device]=await response.json();
+    if(!device||device.relay_version<4)return denied("No compatible Android control session is online.");
+    const permissions=await supabaseRest(`mcpos_device_permissions?select=enabled&device_id=eq.${device.id}&capability=eq.${capability}&limit=1`);
+    if(!permissions.ok||!(await permissions.json())[0]?.enabled)return denied("This Android capability is not enabled locally.");
+    const payload={android:true,package:packageName,action,after:afterScreenshot===true&&action!=="snapshot",x:args.x,y:args.y,endX:args.endX,endY:args.endY,durationMs:args.durationMs,direction:args.direction,text:args.text,key:args.key};
+    const queued=await supabaseRest("mcpos_device_commands",{method:"POST",headers:{Prefer:"return=representation"},body:JSON.stringify({user_id:client.user_id,mcp_client_id:client.id,...entitlement.billing,device_id:device.id,command,payload,expires_at:new Date(Date.now()+90_000).toISOString()})});
+    if(!queued.ok)return queueError(queued);
+    const [row]=await queued.json();
+    await supabaseRest("mcpos_device_audit",{method:"POST",headers:{Prefer:"return=minimal"},body:JSON.stringify({user_id:client.user_id,device_id:device.id,event_type:"android."+action+".requested",outcome:"success",metadata:{command_id:row.id,client_name:client.client_name}})});
+    return {content:[{type:"text",text:JSON.stringify({commandId:row.id,device:device.device_name,status:"queued",nextStep:"Open the phone's McpOS notification, review and approve the action, then call mcpos_get_command_status. Do not resubmit a pending action."},null,2)}]};
+  });
+
   server.registerTool(
     "mcpos_capture_screen",
     {
@@ -207,6 +253,10 @@ function makeServer(client: McpClient) {
       const [device] = await devicesResponse.json();
       if (!device) return { content: [{ type: "text", text: "No matching device is currently online." }], isError: true };
       if (device.platform === "android" && (device.relay_version < 3 || listDisplays || displayId !== undefined || windowId || crop || jpegQuality)) return {isError:true,content:[{type:"text",text:"Android requires an updated companion with a locally enabled screenshot session; Windows-only capture options are not supported."}]};
+      if (device.platform === "android" && device.relay_version >= 4) {
+        const permissions = await supabaseRest(`mcpos_device_permissions?select=enabled&device_id=eq.${device.id}&capability=eq.screen.capture&limit=1`);
+        if (!permissions.ok || !(await permissions.json())[0]?.enabled) return {isError:true,content:[{type:"text",text:"Android screenshot requests are not enabled locally."}]};
+      }
       if ((windowId || crop || jpegQuality) && !(device.relay_version >= 4)) return {isError:true,content:[{type:"text",text:"Window capture, crop and JPEG quality require Desktop 0.2.6."}]};
       if (windowId && (displayId !== undefined || listDisplays)) return {isError:true,content:[{type:"text",text:"Choose a window or a display."}]};
       if ((listDisplays || displayId !== undefined) && device.relay_version < 3) return { isError: true, content: [{ type: "text", text: "Monitor selection requires McpOS Desktop 0.2.3 or later." }] };
@@ -373,10 +423,10 @@ function makeServer(client: McpClient) {
         const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [];
         const metadata = { ...command };
         delete metadata.result;
-        if (command.command === "screen.capture" && typeof result.image_base64 === "string") {
+        if (typeof result.image_base64 === "string" && (command.command === "screen.capture" || result.platform === "android")) {
           const { image_base64, ...imageMetadata } = result;
           content.push({ type: "text" as const, text: JSON.stringify({ ...metadata, result: imageMetadata }, null, 2) });
-          content.push({ type: "image", data: image_base64, mimeType: "image/jpeg" });
+          if(client.scopes.includes("screen.capture")) content.push({ type: "image", data: image_base64, mimeType: "image/jpeg" });
         } else {
           content.push({ type: "text" as const, text: JSON.stringify(command, null, 2) });
         }
