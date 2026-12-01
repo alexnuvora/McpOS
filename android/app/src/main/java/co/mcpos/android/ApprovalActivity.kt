@@ -24,6 +24,8 @@ class ApprovalActivity:Activity(){
             val label=runCatching{packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg,0)).toString()}.getOrDefault(pkg)
             val detail=when(p.optString("action")){
                 "tap" -> "Tap at relative coordinates "+p.optDouble("x")+", "+p.optDouble("y")
+                "batch" -> "Execute a batch of "+(p.optJSONArray("steps")?.length()?:0)+" pointer actions:\n"+(p.optJSONArray("steps")?.toString(1)?:"")
+                "drag" -> "Drag from "+p.optDouble("x")+", "+p.optDouble("y")+" to "+p.optDouble("endX")+", "+p.optDouble("endY")
                 "swipe" -> "Swipe "+p.optDouble("x")+", "+p.optDouble("y")+" to "+p.optDouble("endX")+", "+p.optDouble("endY")
                 "scroll" -> "Scroll "+p.optString("direction")
                 "text" -> "Replace the focused field with: "+p.optString("text")
