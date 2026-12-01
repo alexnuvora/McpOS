@@ -42,13 +42,13 @@ class MainActivity : Activity() {
                 try {
                     fun active() = session && activityForeground && generation.get() == epoch
                     if (!active()) return@execute
-                    val beat = relay.call("device-heartbeat", JSONObject().put("android_status_enabled",true).put("android_capture_version",if(captureEnabled) 1 else 0),device.token)
+                    val beat = relay.call("device-heartbeat", JSONObject().put("android_status_enabled",true).put("android_capture_version",if(captureEnabled && notificationsAllowed()) 1 else 0),device.token)
                     check(beat.optString("device_id") == device.id)
                     if (!active()) return@execute
                     val cmd = relay.call("device-poll", token=device.token).optJSONObject("command")
                     if (cmd != null && active()) {
                         val id = cmd.getString("id")
-                        if (cmd.optString("command") == "screen.capture" && captureEnabled) {
+                        if (cmd.optString("command") == "screen.capture" && captureEnabled && notificationsAllowed()) {
                             val expiry = runCatching { java.time.Instant.parse(cmd.getString("expires_at")).toEpochMilli() }.getOrDefault(0L)
                             handler.post { if (active()) offerCapture(id,expiry) }
                             return@execute
@@ -60,7 +60,7 @@ class MainActivity : Activity() {
                                 result.put("result",JSONObject().put("paired",true).put("connected",true)
                                     .put("device_id",device.id).put("platform","android")
                                     .put("agent_version",BuildConfig.VERSION_NAME).put("execution_enabled",false)
-                                    .put("supported_commands",org.json.JSONArray(listOf("desktop.status"))))
+                                    .put("supported_commands",org.json.JSONArray(if(captureEnabled && notificationsAllowed()) listOf("desktop.status","screen.capture") else listOf("desktop.status"))))
                             } else {
                                 result.put("result",JSONObject()).put("error_message","Android command unsupported or local screenshot permission is off.")
                             }
@@ -91,14 +91,15 @@ class MainActivity : Activity() {
         pairButton=Button(this).apply { text="Pair Android device"; setOnClickListener { pair() } }; root.addView(pairButton)
         startButton=Button(this).apply { text="Start foreground connection"; setOnClickListener { if (credential != null && activityForeground && !session) { generation.incrementAndGet(); session=true; render(); handler.post(poll) } } }; root.addView(startButton)
         stopButton=Button(this).apply { text="Stop connection"; setOnClickListener { stopSession(); render() } }; root.addView(stopButton)
-        allowCapture=CheckBox(this).apply { text="Allow screenshot requests during this session"; setTextColor(Color.WHITE); setOnCheckedChangeListener { _, checked -> captureEnabled=checked } }; root.addView(allowCapture)
+        allowCapture=CheckBox(this).apply { text="Allow screenshot requests during this session"; setTextColor(Color.WHITE); setOnCheckedChangeListener { _, checked -> captureEnabled=checked; if(checked && android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),702) } }; root.addView(allowCapture)
         forgetButton=Button(this).apply { text="Forget local pairing"; setOnClickListener { stopSession(); credential=null; vault.clear(); render() } }; root.addView(forgetButton)
         setContentView(ScrollView(this).apply { addView(root) }); render()
     }
+    private fun notificationsAllowed() = getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()
     private fun render() {
         val paired = credential != null
         status.text = if (session) "Connecting…" else if (paired) "Paired • connection stopped" else "Not paired"
-        code.isEnabled=!paired && !pairing; pairButton.isEnabled=!paired && activityForeground && !pairing; startButton.isEnabled=paired && !session && activityForeground
+        code.isEnabled=!paired && !pairing; pairButton.isEnabled=!paired && activityForeground && !pairing; startButton.isEnabled=paired && !session && activityForeground && pendingCapture == null
         stopButton.isEnabled=session; forgetButton.isEnabled=paired && !session && pendingCapture == null; allowCapture.isEnabled=paired && !session && pendingCapture == null
     }
     private fun pair() {
@@ -122,7 +123,7 @@ class MainActivity : Activity() {
         }
     }
     private fun offerCapture(id:String, expiry:Long) {
-        if (!session || !activityForeground || !captureEnabled || pendingCapture != null || expiry <= System.currentTimeMillis()) {
+        if (!session || !activityForeground || !captureEnabled || !notificationsAllowed() || pendingCapture != null || expiry <= System.currentTimeMillis()) {
             if(session && activityForeground) handler.postDelayed(poll,5000)
             return
         }
@@ -132,7 +133,7 @@ class MainActivity : Activity() {
             .setMessage("The connected AI requested one screenshot. Only continue if you want to share the selected screen or app. Do not share passwords or sensitive information.")
             .setPositiveButton("Choose screen") { _,_ ->
                 captureDialog=null
-                if (System.currentTimeMillis() >= pendingExpiry) { denyCapture(); return@setPositiveButton }
+                if (System.currentTimeMillis() >= pendingExpiry || !notificationsAllowed()) { denyCapture(); return@setPositiveButton }
                 val manager=getSystemService(android.media.projection.MediaProjectionManager::class.java)
                 startActivityForResult(manager.createScreenCaptureIntent(), 701)
             }
@@ -155,7 +156,7 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode,resultCode,data)
         if(requestCode != 701) return
         val id=pendingCapture ?: return
-        if(resultCode != RESULT_OK || data == null || System.currentTimeMillis() >= pendingExpiry) { denyCapture(); return }
+        if(resultCode != RESULT_OK || data == null || !notificationsAllowed() || System.currentTimeMillis() >= pendingExpiry) { denyCapture(); return }
         pendingCapture=null
         stopSession()
         val intent=android.content.Intent(this,OneShotCaptureService::class.java)
@@ -166,5 +167,5 @@ class MainActivity : Activity() {
     }
     override fun onResume() { super.onResume(); activityForeground=true; render() }
     override fun onPause() { activityForeground=false; if(captureDialog != null) { captureDialog?.dismiss(); denyCapture() }; stopSession(); render(); super.onPause() }
-    override fun onDestroy() { stopSession(); worker.shutdownNow(); super.onDestroy() }
+    override fun onDestroy() { captureDialog?.dismiss(); captureDialog=null; stopSession(); worker.shutdown(); super.onDestroy() }
 }
