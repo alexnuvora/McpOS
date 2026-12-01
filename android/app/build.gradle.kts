@@ -9,8 +9,8 @@ android {
         applicationId = "co.mcpos.android"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.2.4-alpha"
+        versionCode = 8
+        versionName = "0.2.5-alpha"
         val key = providers.gradleProperty("mcposPublicKey").orNull ?: ""
         require(key.isEmpty() || key.matches(Regex("sb_publishable_[A-Za-z0-9_-]+"))) { "Only a Supabase publishable client key is supported." }
         buildConfigField("String", "SUPABASE_PUBLIC_KEY", "\"" + key + "\"")
