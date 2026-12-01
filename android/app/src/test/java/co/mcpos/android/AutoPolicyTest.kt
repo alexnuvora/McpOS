@@ -5,7 +5,7 @@ import org.junit.Test
 
 class AutoPolicyTest {
     @Test fun selectedControlsOnly(){
-        for((action,command) in mapOf("snapshot" to "desktop.accessibility","tap" to "input.pointer.click","swipe" to "input.pointer.scroll","scroll" to "input.pointer.scroll","launch" to "desktop.launch")){
+        for((action,command) in mapOf("snapshot" to "desktop.accessibility","tap" to "input.pointer.click","swipe" to "input.pointer.scroll","drag" to "input.pointer.scroll","batch" to "input.pointer.scroll","scroll" to "input.pointer.scroll","launch" to "desktop.launch")){
             assertTrue(AutoPolicy.approve(true,command,true,true,action))
             assertFalse(AutoPolicy.approve(false,command,true,true,action))
             assertFalse(AutoPolicy.approve(true,command,false,true,action))
