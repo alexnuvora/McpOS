@@ -247,8 +247,17 @@ class PhoneAccessibility: AccessibilityService() {
                         if(checkpoint==null||error!=null||!value.has("image_base64")||!sameWindow()){endBatch(ok,reason?:error,value);return@execute}
                         val pre=checkpoint.getJSONObject("beforeRegion")
                         val post=checkpoint.getJSONObject("afterRegion")
-                        visualSample(s,r,listOf(pre),originalWindow,originalBounds){samples->
-                            if(samples==null||!colorMatch(pre,samples[0],"beforeColor")){
+                        fun checkpointBaseline(attempt:Int){
+                        visualSample(s,r,listOf(pre,post),originalWindow,originalBounds){samples->
+                            if(samples==null){
+                                if(attempt<3&&sameWindow())main.postDelayed({checkpointBaseline(attempt+1)},350)
+                                else{checkpointStatus="precondition_failed";endBatch(ok,reason,value)}
+                                return@visualSample
+                            }
+                            if(colorMatch(post,samples[1],"afterColor")){
+                                checkpointStatus="already_matches";endBatch(ok,reason,value);return@visualSample
+                            }
+                            if(!colorMatch(pre,samples[0],"beforeColor")){
                                 checkpointStatus="precondition_failed";endBatch(ok,reason,value);return@visualSample
                             }
                             s.reauthorizeStep(r){permitted->
@@ -270,6 +279,8 @@ class PhoneAccessibility: AccessibilityService() {
                                 }
                             }
                         }
+                        }
+                        checkpointBaseline(1)
                     }
                 }
             }
