@@ -94,6 +94,8 @@ jobs:
           heartbeat_status="$(curl --silent --output /dev/null --write-out "%{http_code}" -X POST "https://$SUPABASE_PROJECT_REF.supabase.co/functions/v1/device-heartbeat" -H "apikey: $key" -H "Authorization: Bearer invalid-token")"
           poll_status="$(curl --silent --output /dev/null --write-out "%{http_code}" -X POST "https://$SUPABASE_PROJECT_REF.supabase.co/functions/v1/device-poll" -H "apikey: $key" -H "Authorization: Bearer invalid-token" -H "Content-Type: application/json" -d '{}')"
           result_status="$(curl --silent --output /dev/null --write-out "%{http_code}" -X POST "https://$SUPABASE_PROJECT_REF.supabase.co/functions/v1/device-result" -H "apikey: $key" -H "Authorization: Bearer invalid-token" -H "Content-Type: application/json" -d '{}')"
+          android_pairing_status="$(curl --silent --output /dev/null --write-out "%{http_code}" -X POST "https://$SUPABASE_PROJECT_REF.supabase.co/functions/v1/android-pairing-complete" -H "apikey: $key" -H "Content-Type: application/json" -d '{"code":"AAAAAAAAAA","platform":"android"}')"
+          test "$android_pairing_status" = "400" || (echo "::error::Android pairing endpoint expected HTTP 400, got $android_pairing_status" && exit 1)
           test "$pairing_status" = "400" || (echo "::error::Pairing endpoint smoke test expected HTTP 400, got $pairing_status" && exit 1)
           test "$heartbeat_status" = "401" || (echo "::error::Heartbeat endpoint smoke test expected HTTP 401, got $heartbeat_status" && exit 1)
           test "$poll_status" = "401" || (echo "::error::Device poll endpoint expected HTTP 401, got $poll_status" && exit 1)
