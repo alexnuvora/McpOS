@@ -28,8 +28,17 @@ class PhoneAccessibility: AccessibilityService() {
     private val main=Handler(Looper.getMainLooper())
     override fun onServiceConnected(){super.onServiceConnected();instance=this}
     override fun onAccessibilityEvent(event:AccessibilityEvent?){}
-    override fun onInterrupt(){if(instance===this)instance=null}
-    override fun onDestroy(){if(instance===this)instance=null;super.onDestroy()}
+    private var previousKeyboardMode:Int?=null
+    internal fun restoreKeyboardMode(){
+        val previous=previousKeyboardMode?:return
+        previousKeyboardMode=null
+        runCatching{
+            val controller=softKeyboardController
+            if(controller.showMode==SHOW_MODE_HIDDEN)controller.setShowMode(previous)
+        }
+    }
+    override fun onInterrupt(){restoreKeyboardMode();if(instance===this)instance=null}
+    override fun onDestroy(){restoreKeyboardMode();if(instance===this)instance=null;super.onDestroy()}
     private fun protectedNode(node:AccessibilityNodeInfo):Boolean{
         if(node.isPassword)return true
         if(Build.VERSION.SDK_INT>=34 && node.isAccessibilityDataSensitive)return true
@@ -64,6 +73,48 @@ class PhoneAccessibility: AccessibilityService() {
         return root
     }
     private fun bounds(node:AccessibilityNodeInfo)=Rect().also{node.getBoundsInScreen(it)}
+    private fun validFocusedEditor(n:AccessibilityNodeInfo,root:AccessibilityNodeInfo,pkg:String):Boolean =
+        n.isFocused&&n.isEditable&&n.isEnabled&&n.isVisibleToUser&&!protectedNode(n)&&
+            n.packageName?.toString()==pkg&&n.windowId==root.windowId
+    private fun focusedEditor(root:AccessibilityNodeInfo,pkg:String):AccessibilityNodeInfo?{
+        val direct=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if(direct!=null){
+            if(validFocusedEditor(direct,root,pkg))return direct
+            direct.recycle()
+        }
+        // Some virtual web nodes expose input focus through their tree flag but not findFocus.
+        var match:AccessibilityNodeInfo?=null
+        var ambiguous=false
+        var visited=0
+        fun scan(n:AccessibilityNodeInfo,depth:Int){
+            if(++visited>500||depth>32){ambiguous=true;return}
+            if(validFocusedEditor(n,root,pkg)){
+                if(match!=null){ambiguous=true;return}
+                match=AccessibilityNodeInfo.obtain(n)
+            }
+            for(i in 0 until n.childCount){
+                if(ambiguous)return
+                val child=n.getChild(i)?:continue
+                try{scan(child,depth+1)}finally{child.recycle()}
+            }
+        }
+        scan(root,0)
+        if(ambiguous){match?.recycle();return null}
+        return match
+    }
+    private fun hideKeyboardForRecovery():Boolean{
+        if(previousKeyboardMode!=null)return false
+        val ws=windows
+        val visible=try{ws.any{it.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD}}finally{ws.forEach{it.recycle()}}
+        if(!visible)return false
+        return runCatching{
+            val controller=softKeyboardController
+            val mode=controller.showMode
+            if(mode==SHOW_MODE_HIDDEN)return@runCatching false
+            previousKeyboardMode=mode
+            if(!controller.setShowMode(SHOW_MODE_HIDDEN)){previousKeyboardMode=null;false}else true
+        }.getOrElse{restoreKeyboardMode();false}
+    }
     private fun snapshot(root:AccessibilityNodeInfo):JSONObject{
         val items=JSONArray()
         var visited=0
@@ -72,7 +123,7 @@ class PhoneAccessibility: AccessibilityService() {
             if(n.isVisibleToUser && !protectedNode(n)){
                 val b=bounds(n)
                 val item=JSONObject().put("class",n.className?.toString()?.take(100)).put("clickable",n.isClickable).put("editable",n.isEditable)
-                    .put("scrollable",n.isScrollable).put("enabled",n.isEnabled).put("bounds",JSONArray(listOf(b.left,b.top,b.right,b.bottom)))
+                    .put("scrollable",n.isScrollable).put("enabled",n.isEnabled).put("focused",n.isFocused).put("set_text_supported",n.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SET_TEXT}).put("bounds",JSONArray(listOf(b.left,b.top,b.right,b.bottom)))
                 if(!n.isEditable)item.put("label",(n.contentDescription?:n.text)?.toString()?.take(120))
                 items.put(item)
             }
@@ -456,30 +507,60 @@ class PhoneAccessibility: AccessibilityService() {
                 }
                 action=="text"&&r.command=="input.keyboard.type" -> {
                     val text=p.optString("text")
-                    val n=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                    val ok=try{n!=null&&n.isEditable&&n.isEnabled&&n.isVisibleToUser&&!protectedNode(n)&&n.packageName?.toString()==pkg&&text.length in 1..200&&text.none{it.isISOControl()}&&
-                        n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,Bundle().apply{putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,text)})}finally{n?.recycle()}
-                    if(!ok){result(false);return}
+                    if(text.length !in 1..200||text.any{it.isISOControl()}){finish(error="Invalid text.");return}
                     val originalWindow=root.windowId
-                    // Verify only the intended active window and focused non-sensitive field.
-                    // Never return the field contents or replay text on a mismatch.
-                    main.postDelayed({
-                        textVerified=false
-                        val current=rootFor(s,r)
-                        try{
-                            if(current!=null&&current.windowId==originalWindow){
-                                val focused=current.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                                try{
-                                    textVerified=focused!=null&&focused.isEditable&&focused.isEnabled&&focused.isVisibleToUser&&
-                                        !protectedNode(focused)&&focused.packageName?.toString()==pkg&&focused.text?.toString()==text
-                                }finally{focused?.recycle()}
+                    fun failText(reason:String){restoreKeyboardMode();finish(error=reason)}
+                    fun attempt(target:AccessibilityNodeInfo){
+                        val n=focusedEditor(target,pkg)
+                        if(n==null){failText("No focused editor is exposed in the approved window.");return}
+                        val ok=try{
+                            if(!n.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SET_TEXT}){
+                                failText("Focused editor does not support text replacement.");return
                             }
-                        }catch(_:Exception){textVerified=false}finally{current?.recycle()}
-                        result(true)
-                    },350)
+                            // Refresh and recheck before dispatch. Never use a cached or guessed target.
+                            if(!s.valid(r)||!s.allowedPackage(pkg)||!n.refresh()||!validFocusedEditor(n,target,pkg)){
+                                failText("Focused editor changed before text entry.");return
+                            }
+                            n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,Bundle().apply{
+                                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,text)
+                            })
+                        }finally{n.recycle()}
+                        if(!ok){failText("Android rejected text replacement.");return}
+                        // Never return editable contents or retry an input after dispatch.
+                        main.postDelayed({
+                            textVerified=false
+                            val current=rootFor(s,r)
+                            try{
+                                if(current!=null&&current.windowId==originalWindow){
+                                    val focused=focusedEditor(current,pkg)
+                                    try{textVerified=focused?.text?.toString()==text}finally{focused?.recycle()}
+                                }
+                            }catch(_:Exception){textVerified=false}finally{current?.recycle();restoreKeyboardMode()}
+                            result(true)
+                        },350)
+                    }
+                    val initial=focusedEditor(root,pkg)
+                    val available=initial!=null
+                    initial?.recycle()
+                    if(available){attempt(root)}
+                    else if(s.keyboardRecoveryAllowed(r)&&hideKeyboardForRecovery()){
+                        // Do not type while the input-method window obscures the application.
+                        // Reauthorize and revalidate the original app window before a single attempt.
+                        main.postDelayed({
+                            if(once.get()){restoreKeyboardMode();return@postDelayed}
+                            s.reauthorizeStep(r){allowed->
+                                if(!allowed||once.get()){failText("Focused editor changed or authorization ended.");return@reauthorizeStep}
+                                val current=rootFor(s,r)
+                                if(current==null||current.windowId!=originalWindow){
+                                    current?.recycle();failText("Focused editor changed while recovering keyboard focus.");return@reauthorizeStep
+                                }
+                                try{attempt(current)}catch(_:Exception){failText("Android rejected text recovery.")}finally{current.recycle()}
+                            }
+                        },600)
+                    }else failText("No focused editor is exposed in the approved window.")
                 }
                 action=="key"&&r.command=="input.keyboard.shortcut" -> {
-                    val n=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    val n=focusedEditor(root,pkg)
                     val ok=try{
                         when(p.optString("key")){
                             "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
@@ -491,7 +572,7 @@ class PhoneAccessibility: AccessibilityService() {
                 }
                 else -> finish(error="Unsupported action.")
             }
-        }catch(_:Exception){finish(error="Android rejected the action.")}finally{root.recycle()}
-        main.postDelayed({finish(error="Action timed out.")},8000)
+        }catch(_:Exception){if(action=="text")restoreKeyboardMode();finish(error="Android rejected the action.")}finally{root.recycle()}
+        main.postDelayed({if(!once.get()){if(action=="text")restoreKeyboardMode();finish(error="Action timed out.")}},8000)
     }
 }
