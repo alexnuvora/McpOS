@@ -36,3 +36,7 @@ Private debug APK only: signing may differ between CI runs, requiring reinstall 
 
 ## 0.2.6 alpha: scoped Auto keyboard actions
 - The locally confirmed Auto session also permits bounded text replacement in the focused non-sensitive editable field and Back/Enter within the approved active app. Enter may submit a form; use only for the intended user-authorized action. Manual sessions still require per-command approval. Existing expiry, app selection, sensitive-tree and focused-node guards remain in force. No automatic relaunch or input replay if focus is lost. App screenshots still require separate opt-in.
+
+## 0.2.7 alpha: browser editor focus recovery
+- Optional, locally selected Auto-session keyboard recovery: when an approved app's focused editor is unavailable and a soft keyboard window is visible, briefly hide the keyboard and retry focus detection in the same approved window. Restore the prior keyboard display mode after the attempt or session termination. Never type into an unidentified field or replay a rejected input. Fullscreen keyboard behavior varies by browser and device; on-device tests remain necessary.
+- Snapshots report whether nodes have input focus and support ACTION_SET_TEXT, without returning editable contents. Text errors distinguish missing focus, changed focus, unsupported setter and rejected input.
