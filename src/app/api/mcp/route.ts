@@ -190,7 +190,7 @@ function makeServer(client: McpClient) {
   const androidRegion=z.object({left:z.number().min(0).max(1),top:z.number().min(0).max(1),right:z.number().min(0).max(1),bottom:z.number().min(0).max(1),minChanged:z.number().min(0.03).max(0.9).optional(),beforeColor:z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),afterColor:z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),minColorMatch:z.number().min(0.1).max(1).optional(),colorTolerance:z.number().int().min(0).max(150).optional()});
   server.registerTool("mcpos_android_action", {
     title: "Request an approved Android app action",
-    description: "Target one explicit paired Android device and a locally selected app package. The phone enforces its locally selected Manual or Auto mode. Snapshot visible UI, observe an active app without touching it, tap/swipe/drag or batch up to six same-app pointer actions, or visual_batch up to 30 steps on Android 0.2.4+ with a required changed-region test after each step. Drag duration must be 400–1800 ms, or 200–1800 ms in opt-in fastMode on Android 0.2.5+. Visual steps can require source/destination colour predicates using beforeColor/afterColor (#RRGGBB) and alsoVerifyRegion. checkpointTap attempts a pre-authorized tap on completion or visual failure only if its beforeRegion colour matches; afterRegion checks the outcome. Returned screenshot precedes the checkpoint tap. Visual checks are not semantic proof. in normalized app bounds (0.03–0.97), scroll, replace focused non-sensitive text, press Back/Enter, or launch/switch to an approved app. afterScreenshot requires local permission for one final app-window screenshot (Android 14+). Never use on password, payment, security or other sensitive screens.",
+    description: "Target one explicit paired Android device and a locally selected app package. The phone enforces its locally selected Manual or Auto mode. Snapshot visible UI, observe an active app without touching it, tap/swipe/drag or batch up to six same-app pointer actions, or visual_batch up to 30 steps on Android 0.2.4+ with a required changed-region test after each step. Drag duration must be 400–1800 ms, or 200–1800 ms in opt-in fastMode on Android 0.2.5+. Visual steps can require source/destination colour predicates using beforeColor/afterColor (#RRGGBB) and alsoVerifyRegion. checkpointTap attempts a pre-authorized tap on completion or visual failure only if its beforeRegion colour matches; afterRegion checks the outcome. Returned screenshot precedes the checkpoint tap. Visual checks are not semantic proof. in normalized app bounds (0.03–0.97), scroll, replace focused non-sensitive text, press Back/Enter or, on Android 0.2.9+, press a visible keyboard character/space/backspace (requires local keyboard opt-in), or launch/switch to an approved app. afterScreenshot requires local permission for one final app-window screenshot (Android 14+). Never use on password, payment, security or other sensitive screens.",
     annotations: {readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true},
     _meta:{securitySchemes:[{type:"oauth2",scopes:["workspace.read","screen.accessibility","input.pointer","input.keyboard","screen.capture"]}]},
     inputSchema:z.object({
@@ -204,7 +204,7 @@ function makeServer(client: McpClient) {
        steps:z.array(z.object({action:z.enum(["tap","swipe","drag","scroll"]),x:z.number().min(0.03).max(0.97).optional(),y:z.number().min(0.03).max(0.97).optional(),endX:z.number().min(0.03).max(0.97).optional(),endY:z.number().min(0.03).max(0.97).optional(),durationMs:z.number().int().min(150).max(1800).optional(),direction:z.enum(["up","down"]).optional(),gestureFallback:z.boolean().optional(),verifyRegion:androidRegion.optional(),alsoVerifyRegion:androidRegion.optional()})).min(1).max(30).optional(),
       fastMode:z.boolean().optional(),checkpointTap:z.object({x:z.number().min(0.03).max(0.97),y:z.number().min(0.03).max(0.97),beforeRegion:androidRegion,afterRegion:androidRegion}).optional(),
       direction:z.enum(["up","down"]).optional(),text:z.string().min(1).max(200).optional(),
-      key:z.enum(["back","enter"]).optional(),afterScreenshot:z.boolean().optional()
+      key:z.enum(["back","enter","character","space","backspace"]).optional(),afterScreenshot:z.boolean().optional()
     }),
   },async (args)=>{
     const {deviceId,packageName,action,afterScreenshot}=args;
@@ -235,7 +235,11 @@ function makeServer(client: McpClient) {
     if(args.checkpointTap&&(!regionValid(args.checkpointTap.beforeRegion)||!regionValid(args.checkpointTap.afterRegion)||!args.checkpointTap.beforeRegion.beforeColor||!args.checkpointTap.afterRegion.afterColor))return denied("Checkpoint requires valid beforeRegion.beforeColor and afterRegion.afterColor predicates.");
     if(["tap","swipe","drag","scroll"].includes(action)&&!pointerValid(args))return denied("Provide valid coordinates, gesture duration or scroll direction.");
     if(action==="text"&&(!args.text||/[\u0000-\u001f\u007f]/.test(args.text)))return denied("Provide printable text.");
-    if(action==="key"&&!args.key)return denied("Provide Back or Enter.");
+    if(action==="key"&&!args.key)return denied("Provide Back, Enter, character, space or backspace.");
+    const softKey=action==="key"&&["character","space","backspace"].includes(args.key??"");
+    if(softKey&&packageName!=="com.sec.android.app.sbrowser")return denied("Visible keyboard actions currently support Samsung Internet only.");
+    if(softKey&&args.key==="character"&&(!args.text||!/^[\x21-\x7e]$/.test(args.text)))return denied("Provide exactly one printable ASCII character.");
+    if(softKey&&args.key!=="character"&&args.text!==undefined)return denied("Space/backspace do not take text.");
     const entitlement=await checkCommandEntitlement(client.user_id);
     if(entitlement.status!=="allowed")return denied("An active McpOS subscription or valid entitlement is required.");
     const cutoff=new Date(Date.now()-90_000).toISOString();
@@ -243,6 +247,7 @@ function makeServer(client: McpClient) {
     if(!response.ok)return denied("Could not verify Android availability.");
     const [device]=await response.json();
     if(!device||device.relay_version<4)return denied("No compatible Android control session is online.");
+    if(softKey&&device.relay_version<9)return denied("Visible keyboard actions require Android 0.2.9 alpha or later.");
     if(visual&&device.relay_version<6)return denied("Android 0.2.3 alpha or later is required.");
     if(enhanced&&device.relay_version<8)return denied("Enhanced visual guards and fast mode require Android 0.2.5 alpha or later.");
     if(action==="visual_batch"&&(args.steps?.length??0)>6&&device.relay_version<7)return denied("More than six visual steps require Android 0.2.4 alpha or later.");
