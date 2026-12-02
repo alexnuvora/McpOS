@@ -12,12 +12,15 @@ internal object BrowserTextReplacement {
         fun select(start:Int,end:Int)
         fun commit(text:String)
     }
-    enum class Outcome { UNAVAILABLE, SELECTION_CHANGED, DISPATCH_UNCERTAIN, DISPATCHED }
+    enum class Outcome { UNAVAILABLE, SAMPLE_UNAVAILABLE, SAMPLE_INCOMPLETE, SELECTION_CHANGED, DISPATCH_UNCERTAIN, DISPATCHED }
     fun replace(editor:Editor,text:String):Outcome {
         if(!editor.current())return Outcome.UNAVAILABLE
-        val before=editor.sample()?.takeIf{it.complete()}?:return Outcome.UNAVAILABLE
+        val before=editor.sample()?:return Outcome.SAMPLE_UNAVAILABLE
+        if(!before.complete())return Outcome.SAMPLE_INCOMPLETE
         if(!editor.current())return Outcome.UNAVAILABLE
-        editor.select(0,before.text.length)
+        // Empty or fully selected editors already have the required selection.
+        // Avoid an unnecessary asynchronous selection operation in web textareas.
+        if(before.start!=0||before.end!=before.text.length)editor.select(0,before.text.length)
         // Selection is asynchronous on Android. A synchronous read must confirm
         // the complete unchanged field is selected before replacing anything.
         val selected=editor.sample()
