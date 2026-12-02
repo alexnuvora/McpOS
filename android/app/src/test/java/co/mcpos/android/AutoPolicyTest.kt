@@ -12,6 +12,11 @@ class AutoPolicyTest {
             assertFalse(AutoPolicy.approve(true,command,true,false,action))
         }
     }
+    @Test fun keyboardRecoveryRequiresEveryLocalGate(){
+        for(auto in listOf(false,true))for(optedIn in listOf(false,true))
+            for(authorized in listOf(false,true))for(allowed in listOf(false,true))
+                assertEquals(auto&&optedIn&&authorized&&allowed,AutoPolicy.recoverKeyboard(auto,optedIn,authorized,allowed))
+    }
     @Test fun sensitiveOrUnrecognizedActionsRemainManual(){
         for((action,command) in mapOf("text" to "input.keyboard.shortcut","key" to "input.keyboard.type","capture" to "screen.capture","tap" to "input.keyboard.type","launch" to "browser.open","unknown" to "desktop.status")){
             assertFalse(AutoPolicy.approve(true,command,true,true,action))
