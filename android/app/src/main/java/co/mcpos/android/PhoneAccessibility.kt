@@ -350,9 +350,11 @@ class PhoneAccessibility: AccessibilityService() {
             next(0)
             return
         }
+        var textVerified:Boolean?=null
         fun result(ok:Boolean){
             if(!ok){finish(error="Action was not performed.");return}
             val value=JSONObject().put("platform","android").put("package",pkg).put("action",action).put("dispatched",action!="observe")
+            textVerified?.let{value.put("text_verified",it)}
             // Screenshots are optional, explicitly approved, app-window-only, and never used as a fallback on older Android.
             if(!after){finish(value);return}
             main.postDelayed({
@@ -457,14 +459,31 @@ class PhoneAccessibility: AccessibilityService() {
                     val n=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                     val ok=try{n!=null&&n.isEditable&&n.isEnabled&&n.isVisibleToUser&&!protectedNode(n)&&n.packageName?.toString()==pkg&&text.length in 1..200&&text.none{it.isISOControl()}&&
                         n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,Bundle().apply{putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,text)})}finally{n?.recycle()}
-                    result(ok)
+                    if(!ok){result(false);return}
+                    val originalWindow=root.windowId
+                    // Verify only the intended active window and focused non-sensitive field.
+                    // Never return the field contents or replay text on a mismatch.
+                    main.postDelayed({
+                        textVerified=false
+                        val current=rootFor(s,r)
+                        try{
+                            if(current!=null&&current.windowId==originalWindow){
+                                val focused=current.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                                try{
+                                    textVerified=focused!=null&&focused.isEditable&&focused.isEnabled&&focused.isVisibleToUser&&
+                                        !protectedNode(focused)&&focused.packageName?.toString()==pkg&&focused.text?.toString()==text
+                                }finally{focused?.recycle()}
+                            }
+                        }catch(_:Exception){textVerified=false}finally{current?.recycle()}
+                        result(true)
+                    },350)
                 }
                 action=="key"&&r.command=="input.keyboard.shortcut" -> {
                     val n=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                     val ok=try{
                         when(p.optString("key")){
                             "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
-                            "enter" -> Build.VERSION.SDK_INT>=30&&n!=null&&n.isEditable&&!protectedNode(n)&&n.packageName?.toString()==pkg&&n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                            "enter" -> Build.VERSION.SDK_INT>=30&&n!=null&&n.isEditable&&n.isEnabled&&n.isVisibleToUser&&!protectedNode(n)&&n.packageName?.toString()==pkg&&n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
                             else -> false
                         }
                     }finally{n?.recycle()}
