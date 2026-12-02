@@ -23,6 +23,16 @@ internal object AutoPolicy {
         val lower=label.lowercase(java.util.Locale.ROOT)
         return listOf("password","passcode","pin","security","verification","one-time","otp","payment","card","cvv","cvc","biometric","secret","token","auth","bank","account","private").none{lower.contains(it)}
     }
+    fun keyboardLabels(key:String,text:String):Set<String> = when(key){
+        "character" -> if(text.length==1&&text[0].code in 33..126)setOf(text) else emptySet()
+        "space" -> if(text.isEmpty())setOf("Space","Space bar","Spacebar"," ") else emptySet()
+        "backspace" -> if(text.isEmpty())setOf("Backspace","Delete","Delete key") else emptySet()
+        else -> emptySet()
+    }
+    fun recognisedKeyboardButton(label:String,description:String,role:String,enabled:Boolean,visible:Boolean,clickable:Boolean,labels:Set<String>):Boolean =
+        enabled&&visible&&clickable&&role in setOf("android.widget.Button","android.inputmethodservice.Keyboard.Key")&&
+            labels.isNotEmpty()&&(label in labels||description in labels)&&
+            (label.isEmpty()||label in labels)&&(description.isEmpty()||description in labels)
     fun recoverKeyboard(auto:Boolean,optedIn:Boolean,authorized:Boolean,allowedPackage:Boolean):Boolean =
         auto && optedIn && authorized && allowedPackage
     fun approve(enabled:Boolean,command:String,android:Boolean,allowedPackage:Boolean,action:String):Boolean =
