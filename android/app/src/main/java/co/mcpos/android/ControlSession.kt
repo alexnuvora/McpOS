@@ -32,6 +32,8 @@ class ControlSession:Service(){
     private var autoCapture=false
     private var recoverKeyboard=false
     private var browserInput=false
+    private var visibleKeyboard=false
+    internal fun visibleKeyboardAllowed(r:LocalRequest)=auto&&visibleKeyboard&&valid(r)&&allowedPackage(r.payload.optString("package"))
     internal fun browserInputAllowed(r:LocalRequest)=auto&&browserInput&&valid(r)&&allowedPackage(r.payload.optString("package"))
     internal fun keyboardRecoveryAllowed(r:LocalRequest)=AutoPolicy.recoverKeyboard(auto,recoverKeyboard,valid(r),allowedPackage(r.payload.optString("package")))
     @Volatile private var lastOutcome="none"
@@ -59,6 +61,7 @@ class ControlSession:Service(){
         autoCapture=auto&&intent?.getBooleanExtra("share",false)==true&&intent?.getBooleanExtra("auto_capture",false)==true
         recoverKeyboard=auto&&intent?.getBooleanExtra("keyboard_recovery",false)==true
         browserInput=auto&&Build.VERSION.SDK_INT>=33&&intent?.getBooleanExtra("browser_input",false)==true
+        visibleKeyboard=auto&&Build.VERSION.SDK_INT>=33&&intent?.getBooleanExtra("visible_keyboard",false)==true
         val notification=Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_manage).setContentTitle(if(auto)"McpOS AUTO active" else "McpOS connected")
             .setContentText(if(auto)"Selected apps only • 30 minutes • Stop to revoke" else "Private session • expires in 30 minutes • stop any time").setContentIntent(open).setOngoing(true)
             .addAction(Notification.Action.Builder(null,"Stop",stop).build()).build()
@@ -87,7 +90,7 @@ class ControlSession:Service(){
                     val ready=canControl() && !getSystemService(KeyguardManager::class.java).isDeviceLocked && notifications.getNotificationChannel(REQUEST_CHANNEL)?.importance!=NotificationManager.IMPORTANCE_NONE
                     val now=SystemClock.elapsedRealtime()
                     if(lastReady!=ready||now-lastHeartbeat>=12000){
-                        val beat=relay.call("device-heartbeat",JSONObject().put("android_status_enabled",true).put("android_capture_version",if(share)1 else 0).put("android_controls_enabled",ready).put("android_control_version",5),d.token)
+                        val beat=relay.call("device-heartbeat",JSONObject().put("android_status_enabled",true).put("android_capture_version",if(share)1 else 0).put("android_controls_enabled",ready).put("android_control_version",6),d.token)
                         check(beat.optString("device_id")==d.id)
                         lastHeartbeat=now;lastReady=ready
                     }
@@ -100,7 +103,7 @@ class ControlSession:Service(){
                                     val list=mutableListOf("desktop.status")
                                     if(share)list.add("screen.capture")
                                     if(ready)list.addAll(listOf("android.snapshot","android.tap","android.swipe","android.scroll","android.drag","android.batch","android.observe","android.visual_batch","android.text","android.key","android.launch"))
-                                    send(req,d,JSONObject().put("platform","android").put("paired",true).put("connected",true).put("agent_version",BuildConfig.VERSION_NAME).put("execution_enabled",ready).put("approval_mode",if(auto)"auto_selected" else "manual").put("auto_app_screenshots",autoCapture).put("auto_keyboard_actions",auto).put("keyboard_recovery_enabled",recoverKeyboard).put("browser_input_enabled",browserInput).put("max_visual_batch_steps",30).put("visual_color_guards",true).put("visual_checkpoint_tap",true).put("visual_fast_mode",true).put("last_action_outcome",lastOutcome).put("last_action_error_code",lastError).put("allowed_packages",org.json.JSONArray(allowed)).put("supported_commands",org.json.JSONArray(list)))
+                                    send(req,d,JSONObject().put("platform","android").put("paired",true).put("connected",true).put("agent_version",BuildConfig.VERSION_NAME).put("execution_enabled",ready).put("approval_mode",if(auto)"auto_selected" else "manual").put("auto_app_screenshots",autoCapture).put("auto_keyboard_actions",auto).put("keyboard_recovery_enabled",recoverKeyboard).put("browser_input_enabled",browserInput).put("visible_keyboard_enabled",visibleKeyboard).put("max_visual_batch_steps",30).put("visual_color_guards",true).put("visual_checkpoint_tap",true).put("visual_fast_mode",true).put("last_action_outcome",lastOutcome).put("last_action_error_code",lastError).put("allowed_packages",org.json.JSONArray(allowed)).put("supported_commands",org.json.JSONArray(list)))
                                 }
                             }else if(valid(req) && ((req.command=="screen.capture"&&share)||(ready&&req.payload.optBoolean("android")&&allowedPackage(req.payload.optString("package"))))){
                                 main.post{
@@ -173,6 +176,10 @@ class ControlSession:Service(){
         lastError=when {
             error==null -> "none"
             error.startsWith("The approved app is not active") -> "target_not_active_or_protected"
+            error.startsWith("Keyboard editor") -> "keyboard_editor_unavailable"
+            error.startsWith("Keyboard window") -> "keyboard_window_unavailable"
+            error.startsWith("Keyboard key") -> "keyboard_key_unavailable"
+            error.startsWith("Keyboard dispatch") -> "keyboard_dispatch_failed"
             error.startsWith("Native browser input") -> "browser_input_unavailable"
             error.startsWith("No focused editor") -> "focused_editor_unavailable"
             error.startsWith("Focused editor changed") -> "focused_editor_changed"
