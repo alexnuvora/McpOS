@@ -13,6 +13,8 @@ internal object AutoPolicy {
         "text" to "input.keyboard.type",
         "key" to "input.keyboard.shortcut"
     )
+    fun recoverKeyboard(auto:Boolean,optedIn:Boolean,authorized:Boolean,allowedPackage:Boolean):Boolean =
+        auto && optedIn && authorized && allowedPackage
     fun approve(enabled:Boolean,command:String,android:Boolean,allowedPackage:Boolean,action:String):Boolean =
         enabled && android && allowedPackage && actions[action]==command
 }
