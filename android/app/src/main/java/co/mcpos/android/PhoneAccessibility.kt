@@ -63,14 +63,18 @@ class PhoneAccessibility: AccessibilityService() {
     private fun rootFor(s:ControlSession,r:LocalRequest):AccessibilityNodeInfo?{
         val pkg=r.payload.optString("package")
         if(!s.valid(r)||!s.allowedPackage(pkg)||instance!==this)return null
-        val root=rootInActiveWindow?:return null
-        if(root.packageName?.toString()!=pkg || !safeTree(root)){root.recycle();return null}
-        val window=root.window
-        if(window==null||window.type!=AccessibilityWindowInfo.TYPE_APPLICATION||!window.isActive){
-            window?.recycle();root.recycle();return null
-        }
-        window.recycle()
-        return root
+        val ws=windows
+        try{
+            val states=ws.map{window->
+                val node=window.root
+                try{AutoPolicy.Window(window.id,window.type,window.isActive,window.isFocused,node?.packageName?.toString())}
+                finally{node?.recycle()}
+            }
+            val id=AutoPolicy.appWindow(states,pkg)?:return null
+            val root=ws.singleOrNull{it.id==id}?.root?:return null
+            if(root.packageName?.toString()!=pkg||!safeTree(root)){root.recycle();return null}
+            return root
+        }finally{ws.forEach{it.recycle()}}
     }
     private fun bounds(node:AccessibilityNodeInfo)=Rect().also{node.getBoundsInScreen(it)}
     private fun validFocusedEditor(n:AccessibilityNodeInfo,root:AccessibilityNodeInfo,pkg:String):Boolean =
@@ -118,34 +122,45 @@ class PhoneAccessibility: AccessibilityService() {
     @android.annotation.TargetApi(33)
     private fun nativeBrowserText(s:ControlSession,r:LocalRequest,windowId:Int,text:String,done:(Boolean,String?)->Unit){
         val pkg=r.payload.optString("package")
-        fun fail(){done(false,"Native browser input unavailable, unsafe or nonempty editor.")}
-        if(!s.browserInputAllowed(r)||pkg!="com.sec.android.app.sbrowser"){fail();return}
+        fun fail(reason:String){done(false,"Native browser input "+reason)}
+        if(!s.browserInputAllowed(r)||pkg!="com.sec.android.app.sbrowser"){fail("permission denied");return}
         val im=getInputMethod()
-        val info=im?.getCurrentInputEditorInfo()
-        if(im==null||info==null||!im.getCurrentInputStarted()||info.packageName!=pkg||
-            !AutoPolicy.browserEditorAllowed(pkg,info.inputType,info.imeOptions,listOfNotNull(info.fieldName,info.hintText,info.label).joinToString(" "))){fail();return}
+        if(im==null){fail("method missing");return}
+        if(!im.getCurrentInputStarted()){fail("not started");return}
+        val info=im.getCurrentInputEditorInfo()
+        if(info==null){fail("editor info missing");return}
+        if(info.packageName!=pkg){fail("package mismatch");return}
+        if(!AutoPolicy.browserEditorAllowed(pkg,info.inputType,info.imeOptions,listOfNotNull(info.fieldName,info.hintText,info.label).joinToString(" "))){fail("editor policy rejected");return}
         val connection=im.getCurrentInputConnection()
-        if(connection==null){fail();return}
-        // Never replace existing text or selection on this fallback. Inspect only a minimal
-        // surrounding sample, discard it locally, and require an empty editor at offset zero.
-        val empty=runCatching{
-            val sample=connection.getSurroundingText(1,1,0)
-            sample!=null&&sample.offset==0&&sample.selectionStart==0&&sample.selectionEnd==0&&sample.text.isEmpty()
-        }.getOrDefault(false)
-        if(!empty){fail();return}
-        val current=rootFor(s,r)
-        val same=try{current!=null&&current.windowId==windowId}finally{current?.recycle()}
-        if(!same||!s.browserInputAllowed(r)||!im.getCurrentInputStarted()||im.getCurrentInputEditorInfo()!==info){fail();return}
-        // The connection is bound to the editor, not global keyboard injection.
-        // A commit is attempted once only, even if verification cannot be obtained.
-        try{connection.commitText(text,1,null)}catch(_:Exception){done(false,"Native browser input dispatch uncertain; do not replay.");return}
+        if(connection==null){fail("connection missing");return}
+        val editor=object:BrowserTextReplacement.Editor {
+            override fun current():Boolean {
+                val root=rootFor(s,r)
+                val same=try{root!=null&&root.windowId==windowId}finally{root?.recycle()}
+                return same&&s.browserInputAllowed(r)&&im.getCurrentInputStarted()&&im.getCurrentInputEditorInfo()===info&&
+                    info.packageName==pkg&&AutoPolicy.browserEditorAllowed(pkg,info.inputType,info.imeOptions,
+                        listOfNotNull(info.fieldName,info.hintText,info.label).joinToString(" "))
+            }
+            override fun sample():BrowserTextReplacement.Sample? {
+                val sample=connection.getSurroundingText(BrowserTextReplacement.LIMIT+1,BrowserTextReplacement.LIMIT+1,0)
+                    ?:connection.getSurroundingText(1,1,0)?.takeIf{
+                        it.offset==0&&it.selectionStart==0&&it.selectionEnd==0&&it.text.isEmpty()
+                    }?:return null
+                return BrowserTextReplacement.Sample(sample.text.toString(),sample.offset,sample.selectionStart,sample.selectionEnd)
+            }
+            override fun select(start:Int,end:Int){connection.setSelection(start,end)}
+            override fun commit(text:String){connection.commitText(text,1,null)}
+        }
+        when(BrowserTextReplacement.replace(editor,text)){
+            BrowserTextReplacement.Outcome.UNAVAILABLE -> {fail("editor changed");return}
+            BrowserTextReplacement.Outcome.SAMPLE_UNAVAILABLE -> {fail("sample missing");return}
+            BrowserTextReplacement.Outcome.SAMPLE_INCOMPLETE -> {fail("sample incomplete");return}
+            BrowserTextReplacement.Outcome.SELECTION_CHANGED -> {done(false,"Native browser input selection could not be confirmed; no text dispatched.");return}
+            BrowserTextReplacement.Outcome.DISPATCH_UNCERTAIN -> {done(false,"Native browser input dispatch uncertain; do not replay.");return}
+            BrowserTextReplacement.Outcome.DISPATCHED -> Unit
+        }
         main.postDelayed({
-            val fresh=rootFor(s,r)
-            val stillSame=try{fresh!=null&&fresh.windowId==windowId}finally{fresh?.recycle()}
-            val verified=stillSame&&s.browserInputAllowed(r)&&im.getCurrentInputStarted()&&im.getCurrentInputEditorInfo()===info&&runCatching{
-                val sample=connection.getSurroundingText(text.length,1,0)
-                sample!=null&&sample.offset==0&&sample.selectionStart==text.length&&sample.selectionEnd==text.length&&sample.text.toString()==text
-            }.getOrDefault(false)
+            val verified=runCatching{BrowserTextReplacement.verified(editor,text)}.getOrDefault(false)
             done(verified,null)
         },400)
     }
@@ -631,24 +646,12 @@ class PhoneAccessibility: AccessibilityService() {
                         },350)
                     }
                     val initial=focusedEditor(root,pkg)
-                    val available=initial!=null
+                    // Fall back only before any text dispatch, including web nodes
+                    // which exist but do not implement ACTION_SET_TEXT.
+                    val available=initial?.actionList?.any{it.id==AccessibilityNodeInfo.ACTION_SET_TEXT}==true
                     initial?.recycle()
-                    if(available){attempt(root)}
-                    else if(Build.VERSION.SDK_INT>=33&&s.browserInputAllowed(r)&&pkg=="com.sec.android.app.sbrowser"){
-                        s.reauthorizeStep(r){allowed->
-                            if(!allowed||once.get()){failText("Focused editor changed or authorization ended.");return@reauthorizeStep}
-                            try{
-                                nativeBrowserText(s,r,originalWindow,text){verified,error->
-                                    if(once.get())return@nativeBrowserText
-                                    if(error!=null)failText(error)
-                                    else{textVerified=verified;result(true)}
-                                }
-                            }catch(_:Exception){failText("Native browser input unavailable.")}
-                        }
-                    }
-                    else if(s.keyboardRecoveryAllowed(r)&&hideKeyboardForRecovery()){
-                        // Do not type while the input-method window obscures the application.
-                        // Reauthorize and revalidate the original app window before a single attempt.
+                    fun recover(reason:String){
+                        if(!s.keyboardRecoveryAllowed(r)||!hideKeyboardForRecovery()){failText(reason);return}
                         main.postDelayed({
                             if(once.get()){restoreKeyboardMode();return@postDelayed}
                             s.reauthorizeStep(r){allowed->
@@ -657,10 +660,32 @@ class PhoneAccessibility: AccessibilityService() {
                                 if(current==null||current.windowId!=originalWindow){
                                     current?.recycle();failText("Focused editor changed while recovering keyboard focus.");return@reauthorizeStep
                                 }
-                                try{attempt(current)}catch(_:Exception){failText("Android rejected text recovery.")}finally{current.recycle()}
+                                try{
+                                    val recovered=focusedEditor(current,pkg)
+                                    val ready=try{recovered?.actionList?.any{it.id==AccessibilityNodeInfo.ACTION_SET_TEXT}==true}finally{recovered?.recycle()}
+                                    if(ready)attempt(current) else failText(reason)
+                                }catch(_:Exception){failText("Android rejected text recovery.")}finally{current.recycle()}
                             }
                         },600)
-                    }else failText("No focused editor is exposed in the approved window.")
+                    }
+                    if(available){attempt(root)}
+                    else if(Build.VERSION.SDK_INT>=33&&s.browserInputAllowed(r)&&pkg=="com.sec.android.app.sbrowser"){
+                        s.reauthorizeStep(r){allowed->
+                            if(!allowed||once.get()){failText("Focused editor changed or authorization ended.");return@reauthorizeStep}
+                            try{
+                                nativeBrowserText(s,r,originalWindow,text){verified,error->
+                                    if(once.get())return@nativeBrowserText
+                                    // Recover only if we know no selection or text mutation occurred.
+                                    // Explicit policy rejection, focus change or uncertain dispatch must stop.
+                                    if(error in setOf("Native browser input method missing","Native browser input not started",
+                                        "Native browser input editor info missing","Native browser input connection missing",
+                                        "Native browser input sample missing"))recover(error!!)
+                                    else if(error!=null)failText(error)
+                                    else{textVerified=verified;result(true)}
+                                }
+                            }catch(_:Exception){failText("Native browser input exception; do not replay.")}
+                        }
+                    }else recover("No focused editor is exposed in the approved window.")
                 }
                 action=="key"&&r.command=="input.keyboard.shortcut" -> {
                     val key=p.optString("key")
