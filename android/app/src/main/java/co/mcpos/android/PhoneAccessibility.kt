@@ -115,6 +115,40 @@ class PhoneAccessibility: AccessibilityService() {
             if(!controller.setShowMode(SHOW_MODE_HIDDEN)){previousKeyboardMode=null;false}else true
         }.getOrElse{restoreKeyboardMode();false}
     }
+    @android.annotation.TargetApi(33)
+    private fun nativeBrowserText(s:ControlSession,r:LocalRequest,windowId:Int,text:String,done:(Boolean,String?)->Unit){
+        val pkg=r.payload.optString("package")
+        fun fail(){done(false,"Native browser input unavailable, unsafe or nonempty editor.")}
+        if(!s.browserInputAllowed(r)||pkg!="com.sec.android.app.sbrowser"){fail();return}
+        val im=getInputMethod()
+        val info=im?.getCurrentInputEditorInfo()
+        if(im==null||info==null||!im.getCurrentInputStarted()||info.packageName!=pkg||
+            !AutoPolicy.browserEditorAllowed(pkg,info.inputType,info.imeOptions,listOfNotNull(info.fieldName,info.hintText,info.label).joinToString(" "))){fail();return}
+        val connection=im.getCurrentInputConnection()
+        if(connection==null){fail();return}
+        // Never replace existing text or selection on this fallback. Inspect only a minimal
+        // surrounding sample, discard it locally, and require an empty editor at offset zero.
+        val empty=runCatching{
+            val sample=connection.getSurroundingText(1,1,0)
+            sample!=null&&sample.offset==0&&sample.selectionStart==0&&sample.selectionEnd==0&&sample.text.isEmpty()
+        }.getOrDefault(false)
+        if(!empty){fail();return}
+        val current=rootFor(s,r)
+        val same=try{current!=null&&current.windowId==windowId}finally{current?.recycle()}
+        if(!same||!s.browserInputAllowed(r)||!im.getCurrentInputStarted()||im.getCurrentInputEditorInfo()!==info){fail();return}
+        // The connection is bound to the editor, not global keyboard injection.
+        // A commit is attempted once only, even if verification cannot be obtained.
+        try{connection.commitText(text,1,null)}catch(_:Exception){done(false,"Native browser input dispatch uncertain; do not replay.");return}
+        main.postDelayed({
+            val fresh=rootFor(s,r)
+            val stillSame=try{fresh!=null&&fresh.windowId==windowId}finally{fresh?.recycle()}
+            val verified=stillSame&&s.browserInputAllowed(r)&&im.getCurrentInputStarted()&&im.getCurrentInputEditorInfo()===info&&runCatching{
+                val sample=connection.getSurroundingText(text.length,1,0)
+                sample!=null&&sample.offset==0&&sample.selectionStart==text.length&&sample.selectionEnd==text.length&&sample.text.toString()==text
+            }.getOrDefault(false)
+            done(verified,null)
+        },400)
+    }
     private fun snapshot(root:AccessibilityNodeInfo):JSONObject{
         val items=JSONArray()
         var visited=0
@@ -544,6 +578,18 @@ class PhoneAccessibility: AccessibilityService() {
                     val available=initial!=null
                     initial?.recycle()
                     if(available){attempt(root)}
+                    else if(Build.VERSION.SDK_INT>=33&&s.browserInputAllowed(r)&&pkg=="com.sec.android.app.sbrowser"){
+                        s.reauthorizeStep(r){allowed->
+                            if(!allowed||once.get()){failText("Focused editor changed or authorization ended.");return@reauthorizeStep}
+                            try{
+                                nativeBrowserText(s,r,originalWindow,text){verified,error->
+                                    if(once.get())return@nativeBrowserText
+                                    if(error!=null)failText(error)
+                                    else{textVerified=verified;result(true)}
+                                }
+                            }catch(_:Exception){failText("Native browser input unavailable.")}
+                        }
+                    }
                     else if(s.keyboardRecoveryAllowed(r)&&hideKeyboardForRecovery()){
                         // Do not type while the input-method window obscures the application.
                         // Reauthorize and revalidate the original app window before a single attempt.
