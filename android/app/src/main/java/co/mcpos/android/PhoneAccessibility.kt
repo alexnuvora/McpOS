@@ -149,6 +149,62 @@ class PhoneAccessibility: AccessibilityService() {
             done(verified,null)
         },400)
     }
+    @android.annotation.TargetApi(33)
+    private fun pressVisibleKey(s:ControlSession,r:LocalRequest,windowId:Int,key:String,text:String):String?{
+        val pkg=r.payload.optString("package")
+        val labels=AutoPolicy.keyboardLabels(key,text)
+        if(!s.visibleKeyboardAllowed(r)||pkg!="com.sec.android.app.sbrowser"||labels.isEmpty())
+            return "Keyboard key action is not approved or invalid."
+        val im=getInputMethod()
+        val info=im?.getCurrentInputEditorInfo()
+        fun editorSafe():Boolean = im!=null&&info!=null&&im.getCurrentInputStarted()&&
+            im.getCurrentInputEditorInfo()===info&&info.packageName==pkg&&
+            AutoPolicy.browserEditorAllowed(pkg,info.inputType,info.imeOptions,listOfNotNull(info.fieldName,info.hintText,info.label).joinToString(" "))
+        if(!editorSafe())return "Keyboard editor is unavailable or sensitive."
+        val selected=android.provider.Settings.Secure.getString(contentResolver,android.provider.Settings.Secure.DEFAULT_INPUT_METHOD)
+            ?.substringBefore("/")
+        if(selected!="com.samsung.android.honeyboard")return "Keyboard window is not the supported selected Samsung keyboard."
+        val ws=windows
+        try{
+            val candidates=ws.filter{it.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD}
+            if(candidates.size!=1)return "Keyboard window is unavailable or ambiguous."
+            val keyboard=candidates.single()
+            val keyboardRoot=keyboard.root?:return "Keyboard window has no accessible controls."
+            var match:AccessibilityNodeInfo?=null
+            var ambiguous=false
+            var visited=0
+            val keyboardBounds=Rect().also{keyboard.getBoundsInScreen(it)}
+            fun validKey(n:AccessibilityNodeInfo):Boolean =
+                n.packageName?.toString()==selected&&n.windowId==keyboard.id&&!protectedNode(n)&&
+                    keyboardBounds.contains(bounds(n))&&!bounds(n).isEmpty&&
+                    AutoPolicy.recognisedKeyboardButton(n.text?.toString().orEmpty(),n.contentDescription?.toString().orEmpty(),
+                        n.className?.toString().orEmpty(),n.isEnabled,n.isVisibleToUser,n.isClickable,labels)
+            fun scan(n:AccessibilityNodeInfo,depth:Int){
+                if(++visited>500||depth>24){ambiguous=true;return}
+                if(validKey(n)){
+                    if(match!=null){ambiguous=true;return}
+                    match=AccessibilityNodeInfo.obtain(n)
+                }
+                for(i in 0 until n.childCount){
+                    if(ambiguous)return
+                    val child=n.getChild(i)?:continue
+                    try{scan(child,depth+1)}finally{child.recycle()}
+                }
+            }
+            try{
+                if(keyboardRoot.packageName?.toString()!=selected)return "Keyboard window package mismatch."
+                scan(keyboardRoot,0)
+                val node=match
+                if(ambiguous||node==null)return "Keyboard key is unavailable or ambiguous."
+                val active=rootFor(s,r)
+                val same=try{active!=null&&active.windowId==windowId}finally{active?.recycle()}
+                if(!same||!s.visibleKeyboardAllowed(r)||!editorSafe()||!node.refresh()||!validKey(node))
+                    return "Keyboard editor or key changed before dispatch."
+                if(!node.performAction(AccessibilityNodeInfo.ACTION_CLICK))return "Keyboard dispatch failed."
+                return null
+            }finally{match?.recycle();keyboardRoot.recycle()}
+        }finally{ws.forEach{it.recycle()}}
+    }
     private fun snapshot(root:AccessibilityNodeInfo):JSONObject{
         val items=JSONArray()
         var visited=0
@@ -607,6 +663,18 @@ class PhoneAccessibility: AccessibilityService() {
                     }else failText("No focused editor is exposed in the approved window.")
                 }
                 action=="key"&&r.command=="input.keyboard.shortcut" -> {
+                    val key=p.optString("key")
+                    if(key in setOf("character","space","backspace")){
+                        if(Build.VERSION.SDK_INT<33){finish(error="Keyboard editor requires Android 13+.");return}
+                        val originalWindow=root.windowId
+                        s.reauthorizeStep(r){allowed->
+                            if(!allowed||once.get()){finish(error="Keyboard editor authorization ended.");return@reauthorizeStep}
+                            val error=runCatching{pressVisibleKey(s,r,originalWindow,key,p.optString("text"))}
+                                .getOrElse{"Keyboard dispatch uncertain; do not replay."}
+                            if(error!=null)finish(error=error) else result(true)
+                        }
+                        return
+                    }
                     val n=focusedEditor(root,pkg)
                     val ok=try{
                         when(p.optString("key")){
