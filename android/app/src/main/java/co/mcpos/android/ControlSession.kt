@@ -31,7 +31,7 @@ class ControlSession:Service(){
     private var auto=false
     private var autoCapture=false
     private var recoverKeyboard=false
-    internal fun keyboardRecoveryAllowed(r:LocalRequest)=auto&&recoverKeyboard&&valid(r)&&allowedPackage(r.payload.optString("package"))
+    internal fun keyboardRecoveryAllowed(r:LocalRequest)=AutoPolicy.recoverKeyboard(auto,recoverKeyboard,valid(r),allowedPackage(r.payload.optString("package")))
     @Volatile private var lastOutcome="none"
     @Volatile private var lastError="none"
     private var allowed=emptySet<String>()
