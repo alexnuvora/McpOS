@@ -21,6 +21,7 @@ class MainActivity:Activity(){
     private lateinit var auto:CheckBox
     private lateinit var autoCapture:CheckBox
     private lateinit var keyboardRecovery:CheckBox
+    private lateinit var browserInput:CheckBox
     private lateinit var choose:Button
     private lateinit var enableAccess:Button
     private val worker=Executors.newSingleThreadExecutor()
@@ -45,6 +46,7 @@ class MainActivity:Activity(){
         auto=CheckBox(this).apply{text="Auto-approve controls and keyboard actions for selected apps";setTextColor(Color.WHITE)};root.addView(auto)
         autoCapture=CheckBox(this).apply{text="Automatically share selected app screenshots in Auto mode";setTextColor(Color.WHITE)};root.addView(autoCapture)
         keyboardRecovery=CheckBox(this).apply{text="Temporarily hide keyboard to recover browser editor focus";setTextColor(Color.WHITE)};root.addView(keyboardRecovery)
+        browserInput=CheckBox(this).apply{text="Allow native input connection for empty browser text areas (Android 13+)";setTextColor(Color.WHITE)};root.addView(browserInput)
         choose=Button(this).apply{text="Choose allowed apps";setOnClickListener{pickApps()}};root.addView(choose)
         enableAccess=Button(this).apply{text="Open Android accessibility settings";setOnClickListener{
             AlertDialog.Builder(this@MainActivity).setTitle("Optional Android accessibility access").setMessage("McpOS can inspect visible labels, tap, swipe and enter text with manual approval or explicit Auto session permission, within apps you select. The session is visible and can be stopped. Never select sensitive financial, authentication or private apps. This is optional; Android controls can be disabled in Settings.").setPositiveButton("Open settings"){_,_->startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))}.setNegativeButton("Cancel",null).show()
@@ -76,11 +78,11 @@ class MainActivity:Activity(){
         val automatic=allowControl.isChecked&&auto.isChecked
         val automaticCapture=automatic&&allowCapture.isChecked&&autoCapture.isChecked
         val i=Intent(this,ControlSession::class.java).putExtra("controls",allowControl.isChecked).putExtra("share",allowCapture.isChecked)
-            .putExtra("auto",automatic).putExtra("keyboard_recovery",automatic&&keyboardRecovery.isChecked).putExtra("auto_capture",automaticCapture).putStringArrayListExtra("allowed",ArrayList(selected))
+            .putExtra("auto",automatic).putExtra("keyboard_recovery",automatic&&keyboardRecovery.isChecked).putExtra("browser_input",automatic&&Build.VERSION.SDK_INT>=33&&browserInput.isChecked).putExtra("auto_capture",automaticCapture).putStringArrayListExtra("allowed",ArrayList(selected))
         fun launch(){runCatching{startForegroundService(i)}.onFailure{status.text="Unable to start the session."}}
         if(automatic){
             AlertDialog.Builder(this).setTitle("Start scoped Auto session?")
-                .setMessage("For the next 30 minutes, McpOS can launch and inspect selected apps, tap, swipe, drag, scroll and execute pointer batches, replace focused non-sensitive text and press Back or Enter without individual approval. Enter may submit the current form. Visual batches require your separate app screenshot opt-in and check changes in specified regions. Optional keyboard recovery temporarily hides the soft keyboard to reveal an editor; it restores the previous mode after the attempt. Manual mode still requires individual approvals. Whole-screen capture always requires Android consent.\n\nSelected apps:\n"+selected.sorted().joinToString("\n")+"\n\nAutomatic app screenshots: "+if(automaticCapture)"ON — only the approved app window" else "OFF")
+                .setMessage("For the next 30 minutes, McpOS can launch and inspect selected apps, tap, swipe, drag, scroll and execute pointer batches, replace focused non-sensitive text and press Back or Enter without individual approval. Enter may submit the current form. Visual batches require your separate app screenshot opt-in and check changes in specified regions. Optional keyboard recovery temporarily hides the soft keyboard to reveal an editor; it restores the previous mode after the attempt. Optional native browser input uses Android's active text connection for empty non-sensitive multiline fields only; it does not read or log existing text. Manual mode still requires individual approvals. Whole-screen capture always requires Android consent.\n\nSelected apps:\n"+selected.sorted().joinToString("\n")+"\n\nAutomatic app screenshots: "+if(automaticCapture)"ON — only the approved app window" else "OFF")
                 .setPositiveButton("Start Auto session"){_,_->launch()}.setNegativeButton("Cancel",null).show()
         }else launch()
     }
@@ -93,6 +95,7 @@ class MainActivity:Activity(){
         allowCapture.isEnabled=!running;allowControl.isEnabled=!running;choose.isEnabled=!running;enableAccess.isEnabled=!running
         auto.isEnabled=!running&&allowControl.isChecked;autoCapture.isEnabled=!running&&allowControl.isChecked&&auto.isChecked&&allowCapture.isChecked
         keyboardRecovery.isEnabled=!running&&allowControl.isChecked&&auto.isChecked
+        browserInput.isEnabled=!running&&allowControl.isChecked&&auto.isChecked&&Build.VERSION.SDK_INT>=33
         choose.text="Choose allowed apps ("+selected.size+")"
     }
     private fun pair(){
