@@ -9,7 +9,9 @@ internal object AutoPolicy {
         "drag" to "input.pointer.scroll",
         "batch" to "input.pointer.scroll",
         "scroll" to "input.pointer.scroll",
-        "launch" to "desktop.launch"
+        "launch" to "desktop.launch",
+        "text" to "input.keyboard.type",
+        "key" to "input.keyboard.shortcut"
     )
     fun approve(enabled:Boolean,command:String,android:Boolean,allowedPackage:Boolean,action:String):Boolean =
         enabled && android && allowedPackage && actions[action]==command
