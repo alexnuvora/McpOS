@@ -30,6 +30,8 @@ class ControlSession:Service(){
     private var controls=false
     private var auto=false
     private var autoCapture=false
+    private var recoverKeyboard=false
+    internal fun keyboardRecoveryAllowed(r:LocalRequest)=auto&&recoverKeyboard&&valid(r)&&allowedPackage(r.payload.optString("package"))
     @Volatile private var lastOutcome="none"
     @Volatile private var lastError="none"
     private var allowed=emptySet<String>()
@@ -53,6 +55,7 @@ class ControlSession:Service(){
         val stop=PendingIntent.getService(this,101,Intent(this,ControlSession::class.java).setAction(STOP),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         auto=intent?.getBooleanExtra("controls",false)==true&&intent?.getBooleanExtra("auto",false)==true
         autoCapture=auto&&intent?.getBooleanExtra("share",false)==true&&intent?.getBooleanExtra("auto_capture",false)==true
+        recoverKeyboard=auto&&intent?.getBooleanExtra("keyboard_recovery",false)==true
         val notification=Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_manage).setContentTitle(if(auto)"McpOS AUTO active" else "McpOS connected")
             .setContentText(if(auto)"Selected apps only • 30 minutes • Stop to revoke" else "Private session • expires in 30 minutes • stop any time").setContentIntent(open).setOngoing(true)
             .addAction(Notification.Action.Builder(null,"Stop",stop).build()).build()
@@ -94,7 +97,7 @@ class ControlSession:Service(){
                                     val list=mutableListOf("desktop.status")
                                     if(share)list.add("screen.capture")
                                     if(ready)list.addAll(listOf("android.snapshot","android.tap","android.swipe","android.scroll","android.drag","android.batch","android.observe","android.visual_batch","android.text","android.key","android.launch"))
-                                    send(req,d,JSONObject().put("platform","android").put("paired",true).put("connected",true).put("agent_version",BuildConfig.VERSION_NAME).put("execution_enabled",ready).put("approval_mode",if(auto)"auto_selected" else "manual").put("auto_app_screenshots",autoCapture).put("auto_keyboard_actions",auto).put("max_visual_batch_steps",30).put("visual_color_guards",true).put("visual_checkpoint_tap",true).put("visual_fast_mode",true).put("last_action_outcome",lastOutcome).put("last_action_error_code",lastError).put("allowed_packages",org.json.JSONArray(allowed)).put("supported_commands",org.json.JSONArray(list)))
+                                    send(req,d,JSONObject().put("platform","android").put("paired",true).put("connected",true).put("agent_version",BuildConfig.VERSION_NAME).put("execution_enabled",ready).put("approval_mode",if(auto)"auto_selected" else "manual").put("auto_app_screenshots",autoCapture).put("auto_keyboard_actions",auto).put("keyboard_recovery_enabled",recoverKeyboard).put("max_visual_batch_steps",30).put("visual_color_guards",true).put("visual_checkpoint_tap",true).put("visual_fast_mode",true).put("last_action_outcome",lastOutcome).put("last_action_error_code",lastError).put("allowed_packages",org.json.JSONArray(allowed)).put("supported_commands",org.json.JSONArray(list)))
                                 }
                             }else if(valid(req) && ((req.command=="screen.capture"&&share)||(ready&&req.payload.optBoolean("android")&&allowedPackage(req.payload.optString("package"))))){
                                 main.post{
@@ -167,6 +170,10 @@ class ControlSession:Service(){
         lastError=when {
             error==null -> "none"
             error.startsWith("The approved app is not active") -> "target_not_active_or_protected"
+            error.startsWith("No focused editor") -> "focused_editor_unavailable"
+            error.startsWith("Focused editor changed") -> "focused_editor_changed"
+            error.startsWith("Focused editor does not support") -> "editor_set_text_unavailable"
+            error.startsWith("Android rejected text") -> "editor_rejected_text"
             error.startsWith("Action was not performed") -> "action_not_dispatched"
             error.startsWith("Accessibility") -> "accessibility_unavailable"
             error.startsWith("Action timed out") -> "action_timeout"
@@ -180,12 +187,12 @@ class ControlSession:Service(){
         }
     }
     private fun end(){
-        active=false;pending=null;notifications.cancel(802);main.removeCallbacksAndMessages(null)
+        active=false;pending=null;PhoneAccessibility.instance?.restoreKeyboardMode();notifications.cancel(802);main.removeCallbacksAndMessages(null)
         stopService(Intent(this,OneShotCaptureService::class.java))
         stopSelf()
     }
     override fun onDestroy(){
-        active=false;pending=null;if(current===this)current=null
+        active=false;pending=null;PhoneAccessibility.instance?.restoreKeyboardMode();if(current===this)current=null
         main.removeCallbacksAndMessages(null);notifications.cancel(802)
         stopService(Intent(this,OneShotCaptureService::class.java))
         val d=credential
