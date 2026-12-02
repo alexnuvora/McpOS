@@ -27,6 +27,22 @@ class AutoPolicyTest {
         assertFalse(AutoPolicy.browserEditorAllowed(pkg,multiline or 1,0x1000000,"Summary"))
         assertFalse(AutoPolicy.browserEditorAllowed("com.example.other",multiline or 1,0,"Summary"))
     }
+    @Test fun keyboardKeysRequireExactVisibleButton(){
+        val keys=AutoPolicy.keyboardLabels("character","a")
+        assertEquals(setOf("a"),keys)
+        assertTrue(AutoPolicy.recognisedKeyboardButton("a","","android.widget.Button",true,true,true,keys))
+        assertFalse(AutoPolicy.recognisedKeyboardButton("a","suggestion","android.widget.Button",true,true,true,keys))
+        assertFalse(AutoPolicy.recognisedKeyboardButton("A","","android.widget.Button",true,true,true,keys))
+        assertFalse(AutoPolicy.recognisedKeyboardButton("a","","android.widget.TextView",true,true,true,keys))
+        assertFalse(AutoPolicy.recognisedKeyboardButton("a","","android.widget.Button",true,false,true,keys))
+        assertFalse(AutoPolicy.recognisedKeyboardButton("a","","android.widget.Button",false,true,true,keys))
+        assertFalse(AutoPolicy.recognisedKeyboardButton("a","","android.widget.Button",true,true,false,keys))
+        for(text in listOf("","ab","\n","é"," "))assertTrue(AutoPolicy.keyboardLabels("character",text).isEmpty())
+        assertTrue("Space" in AutoPolicy.keyboardLabels("space",""))
+        assertTrue("Delete" in AutoPolicy.keyboardLabels("backspace",""))
+        assertTrue(AutoPolicy.keyboardLabels("space","a").isEmpty())
+        assertTrue(AutoPolicy.keyboardLabels("enter","").isEmpty())
+    }
     @Test fun keyboardRecoveryRequiresEveryLocalGate(){
         for(auto in listOf(false,true))for(optedIn in listOf(false,true))
             for(authorized in listOf(false,true))for(allowed in listOf(false,true))
