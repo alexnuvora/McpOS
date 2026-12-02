@@ -63,14 +63,18 @@ class PhoneAccessibility: AccessibilityService() {
     private fun rootFor(s:ControlSession,r:LocalRequest):AccessibilityNodeInfo?{
         val pkg=r.payload.optString("package")
         if(!s.valid(r)||!s.allowedPackage(pkg)||instance!==this)return null
-        val root=rootInActiveWindow?:return null
-        if(root.packageName?.toString()!=pkg || !safeTree(root)){root.recycle();return null}
-        val window=root.window
-        if(window==null||window.type!=AccessibilityWindowInfo.TYPE_APPLICATION||!window.isActive){
-            window?.recycle();root.recycle();return null
-        }
-        window.recycle()
-        return root
+        val ws=windows
+        try{
+            val states=ws.map{window->
+                val node=window.root
+                try{AutoPolicy.Window(window.id,window.type,window.isActive,window.isFocused,node?.packageName?.toString())}
+                finally{node?.recycle()}
+            }
+            val id=AutoPolicy.appWindow(states,pkg)?:return null
+            val root=ws.singleOrNull{it.id==id}?.root?:return null
+            if(root.packageName?.toString()!=pkg||!safeTree(root)){root.recycle();return null}
+            return root
+        }finally{ws.forEach{it.recycle()}}
     }
     private fun bounds(node:AccessibilityNodeInfo)=Rect().also{node.getBoundsInScreen(it)}
     private fun validFocusedEditor(n:AccessibilityNodeInfo,root:AccessibilityNodeInfo,pkg:String):Boolean =
@@ -118,7 +122,7 @@ class PhoneAccessibility: AccessibilityService() {
     @android.annotation.TargetApi(33)
     private fun nativeBrowserText(s:ControlSession,r:LocalRequest,windowId:Int,text:String,done:(Boolean,String?)->Unit){
         val pkg=r.payload.optString("package")
-        fun fail(){done(false,"Native browser input unavailable, unsafe or nonempty editor.")}
+        fun fail(){done(false,"Native browser input unavailable or unsafe editor.")}
         if(!s.browserInputAllowed(r)||pkg!="com.sec.android.app.sbrowser"){fail();return}
         val im=getInputMethod()
         val info=im?.getCurrentInputEditorInfo()
@@ -126,26 +130,29 @@ class PhoneAccessibility: AccessibilityService() {
             !AutoPolicy.browserEditorAllowed(pkg,info.inputType,info.imeOptions,listOfNotNull(info.fieldName,info.hintText,info.label).joinToString(" "))){fail();return}
         val connection=im.getCurrentInputConnection()
         if(connection==null){fail();return}
-        // Never replace existing text or selection on this fallback. Inspect only a minimal
-        // surrounding sample, discard it locally, and require an empty editor at offset zero.
-        val empty=runCatching{
-            val sample=connection.getSurroundingText(1,1,0)
-            sample!=null&&sample.offset==0&&sample.selectionStart==0&&sample.selectionEnd==0&&sample.text.isEmpty()
-        }.getOrDefault(false)
-        if(!empty){fail();return}
-        val current=rootFor(s,r)
-        val same=try{current!=null&&current.windowId==windowId}finally{current?.recycle()}
-        if(!same||!s.browserInputAllowed(r)||!im.getCurrentInputStarted()||im.getCurrentInputEditorInfo()!==info){fail();return}
-        // The connection is bound to the editor, not global keyboard injection.
-        // A commit is attempted once only, even if verification cannot be obtained.
-        try{connection.commitText(text,1,null)}catch(_:Exception){done(false,"Native browser input dispatch uncertain; do not replay.");return}
+        val editor=object:BrowserTextReplacement.Editor {
+            override fun current():Boolean {
+                val root=rootFor(s,r)
+                val same=try{root!=null&&root.windowId==windowId}finally{root?.recycle()}
+                return same&&s.browserInputAllowed(r)&&im.getCurrentInputStarted()&&im.getCurrentInputEditorInfo()===info&&
+                    info.packageName==pkg&&AutoPolicy.browserEditorAllowed(pkg,info.inputType,info.imeOptions,
+                        listOfNotNull(info.fieldName,info.hintText,info.label).joinToString(" "))
+            }
+            override fun sample():BrowserTextReplacement.Sample? {
+                val sample=connection.getSurroundingText(BrowserTextReplacement.LIMIT+1,BrowserTextReplacement.LIMIT+1,0)?:return null
+                return BrowserTextReplacement.Sample(sample.text.toString(),sample.offset,sample.selectionStart,sample.selectionEnd)
+            }
+            override fun select(start:Int,end:Int){connection.setSelection(start,end)}
+            override fun commit(text:String){connection.commitText(text,1,null)}
+        }
+        when(BrowserTextReplacement.replace(editor,text)){
+            BrowserTextReplacement.Outcome.UNAVAILABLE -> {fail();return}
+            BrowserTextReplacement.Outcome.SELECTION_CHANGED -> {done(false,"Native browser input selection could not be confirmed; no text dispatched.");return}
+            BrowserTextReplacement.Outcome.DISPATCH_UNCERTAIN -> {done(false,"Native browser input dispatch uncertain; do not replay.");return}
+            BrowserTextReplacement.Outcome.DISPATCHED -> Unit
+        }
         main.postDelayed({
-            val fresh=rootFor(s,r)
-            val stillSame=try{fresh!=null&&fresh.windowId==windowId}finally{fresh?.recycle()}
-            val verified=stillSame&&s.browserInputAllowed(r)&&im.getCurrentInputStarted()&&im.getCurrentInputEditorInfo()===info&&runCatching{
-                val sample=connection.getSurroundingText(text.length,1,0)
-                sample!=null&&sample.offset==0&&sample.selectionStart==text.length&&sample.selectionEnd==text.length&&sample.text.toString()==text
-            }.getOrDefault(false)
+            val verified=runCatching{BrowserTextReplacement.verified(editor,text)}.getOrDefault(false)
             done(verified,null)
         },400)
     }
@@ -631,7 +638,9 @@ class PhoneAccessibility: AccessibilityService() {
                         },350)
                     }
                     val initial=focusedEditor(root,pkg)
-                    val available=initial!=null
+                    // Fall back only before any text dispatch, including web nodes
+                    // which exist but do not implement ACTION_SET_TEXT.
+                    val available=initial?.actionList?.any{it.id==AccessibilityNodeInfo.ACTION_SET_TEXT}==true
                     initial?.recycle()
                     if(available){attempt(root)}
                     else if(Build.VERSION.SDK_INT>=33&&s.browserInputAllowed(r)&&pkg=="com.sec.android.app.sbrowser"){

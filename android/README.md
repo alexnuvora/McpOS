@@ -46,3 +46,10 @@ Private debug APK only: signing may differ between CI runs, requiring reinstall 
 
 ## 0.2.9 alpha: visible keyboard key actions
 - Opt in locally to recognised keyboard keys in a scoped Auto session. On Android 13+, use `action:key` with `key:character` and a single printable ASCII character in `text`, or `key:space` / `key:backspace`. Only Samsung Internet and the selected active Samsung keyboard are supported initially. The editor must be positively identified as an ordinary non-sensitive multiline input. The keyboard window must be unique and the key must be an unambiguous visible enabled clickable button. The agent returns dispatch status and optional approved app-window capture, never keyboard suggestions, clipboard data or a keyboard screenshot. No coordinate fallback, no guessing, no replay. Server relay version 9 is required; device and gateway deployments must match.
+
+## 0.2.10 alpha: Samsung Internet text and URL fields
+- Resolve the focused application when the soft keyboard becomes the active window. A unique focused app must still match the locally selected package; other apps, system dialogs and ambiguous windows are rejected.
+- The locally enabled browser input fallback and visible-key controls now accept ordinary single-line text and URL editors as well as multiline fields. Password, private, email, numeric and unknown input types remain excluded.
+- Native text replacement supports existing content up to 2,000 characters. It checks a bounded local sample, selects the complete field, confirms unchanged content and selection, then commits once. No existing field content is logged or returned. An uncertain commit is never replayed. The result reports `text_verified` separately from dispatch.
+- Web editors that lack `ACTION_SET_TEXT` can use the native fallback before any dispatch. No fallback is attempted after a rejected or uncertain text dispatch.
+- Install this APK and start a new session with the browser text/URL replacement option enabled. Test an existing URL, an empty text field and a normal multiline field on the device; unit tests and CI do not establish real-device compatibility.

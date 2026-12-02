@@ -13,15 +13,26 @@ internal object AutoPolicy {
         "text" to "input.keyboard.type",
         "key" to "input.keyboard.shortcut"
     )
-    // Android InputType masks: allow only ordinary multiline text or web text.
-    // Reject unknown variations, numeric, password, URI, email and private editors.
+    // Ordinary text, web text and URLs may be single-line or multiline.
+    // Reject unknown variations, numeric, password, email and private editors.
     fun browserEditorAllowed(pkg:String,inputType:Int,imeOptions:Int,label:String):Boolean {
         if(pkg!="com.sec.android.app.sbrowser")return false
-        if((inputType and 0xf)!=1||(inputType and 0x20000)==0)return false
-        if((inputType and 0xff0) !in setOf(0,0x50,0xa0))return false
+        if((inputType and 0xf)!=1)return false
+        if((inputType and 0xff0) !in setOf(0,0x10,0x50,0xa0))return false
         if((imeOptions and 0x1000000)!=0)return false
         val lower=label.lowercase(java.util.Locale.ROOT)
         return listOf("password","passcode","pin","security","verification","one-time","otp","payment","card","cvv","cvc","biometric","secret","token","auth","bank","account","private").none{lower.contains(it)}
+    }
+    data class Window(val id:Int,val type:Int,val active:Boolean,val focused:Boolean,val pkg:String?)
+    // Android window types: APPLICATION=1, INPUT_METHOD=2. The IME can become
+    // active while the application retains input focus. Never select a background
+    // app or recover through a system dialog/another foreground application.
+    fun appWindow(windows:List<Window>,pkg:String):Int? {
+        val active=windows.filter{it.active}.singleOrNull()?:return null
+        if(active.type==1)return active.id.takeIf{active.pkg==pkg}
+        if(active.type!=2)return null
+        val focused=windows.filter{it.type==1&&it.focused}.singleOrNull()?:return null
+        return focused.id.takeIf{focused.pkg==pkg}
     }
     fun keyboardLabels(key:String,text:String):Set<String> = when(key){
         "character" -> if(text.length==1&&text[0].code in 33..126)setOf(text) else emptySet()
