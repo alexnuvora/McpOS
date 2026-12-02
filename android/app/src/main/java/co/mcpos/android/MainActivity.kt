@@ -41,7 +41,7 @@ class MainActivity:Activity(){
         pairButton=Button(this).apply{text="Pair Android device";setOnClickListener{pair()}};root.addView(pairButton)
         allowCapture=CheckBox(this).apply{text="Allow screenshot requests";setTextColor(Color.WHITE)};root.addView(allowCapture)
         allowControl=CheckBox(this).apply{text="Allow requests to inspect and control selected apps";setTextColor(Color.WHITE)};root.addView(allowControl)
-        auto=CheckBox(this).apply{text="Auto-approve safe controls for selected apps";setTextColor(Color.WHITE)};root.addView(auto)
+        auto=CheckBox(this).apply{text="Auto-approve controls and keyboard actions for selected apps";setTextColor(Color.WHITE)};root.addView(auto)
         autoCapture=CheckBox(this).apply{text="Automatically share selected app screenshots in Auto mode";setTextColor(Color.WHITE)};root.addView(autoCapture)
         choose=Button(this).apply{text="Choose allowed apps";setOnClickListener{pickApps()}};root.addView(choose)
         enableAccess=Button(this).apply{text="Open Android accessibility settings";setOnClickListener{
@@ -78,7 +78,7 @@ class MainActivity:Activity(){
         fun launch(){runCatching{startForegroundService(i)}.onFailure{status.text="Unable to start the session."}}
         if(automatic){
             AlertDialog.Builder(this).setTitle("Start scoped Auto session?")
-                .setMessage("For the next 30 minutes, McpOS can launch and inspect selected apps, tap, swipe, drag, scroll and execute batches of up to six pointer actions without individual approval. Visual batches require your separate app screenshot opt-in and check changes in specified regions. Text entry and keyboard actions still require manual approval. Whole-screen capture always requires Android consent.\n\nSelected apps:\n"+selected.sorted().joinToString("\n")+"\n\nAutomatic app screenshots: "+if(automaticCapture)"ON — only the approved app window" else "OFF")
+                .setMessage("For the next 30 minutes, McpOS can launch and inspect selected apps, tap, swipe, drag, scroll and execute pointer batches, replace focused non-sensitive text and press Back or Enter without individual approval. Enter may submit the current form. Visual batches require your separate app screenshot opt-in and check changes in specified regions. Manual mode still requires individual approvals. Whole-screen capture always requires Android consent.\n\nSelected apps:\n"+selected.sorted().joinToString("\n")+"\n\nAutomatic app screenshots: "+if(automaticCapture)"ON — only the approved app window" else "OFF")
                 .setPositiveButton("Start Auto session"){_,_->launch()}.setNegativeButton("Cancel",null).show()
         }else launch()
     }
