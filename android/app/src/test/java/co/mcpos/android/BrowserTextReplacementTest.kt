@@ -42,6 +42,8 @@ class BrowserTextReplacementTest {
             val editor=Fake(value).apply{start=0;end=value.length}
             assertEquals(BrowserTextReplacement.Outcome.DISPATCHED,BrowserTextReplacement.replace(editor,"new"))
             assertEquals("new",editor.value)
+            assertEquals(0,editor.selects)
+            assertEquals(1,editor.commits)
         }
     }
     @Test fun rejectsUnknownOrTruncatedSamplesBeforeSelection(){
@@ -49,7 +51,12 @@ class BrowserTextReplacementTest {
             Fake("x").apply{start=-1},Fake("x").apply{end=2},
             Fake("x").apply{samplesUnavailable=true},Fake("x").apply{active=false})
         for(editor in cases){
-            assertEquals(BrowserTextReplacement.Outcome.UNAVAILABLE,BrowserTextReplacement.replace(editor,"new"))
+            val expected=when {
+                !editor.active -> BrowserTextReplacement.Outcome.UNAVAILABLE
+                editor.samplesUnavailable -> BrowserTextReplacement.Outcome.SAMPLE_UNAVAILABLE
+                else -> BrowserTextReplacement.Outcome.SAMPLE_INCOMPLETE
+            }
+            assertEquals(expected,BrowserTextReplacement.replace(editor,"new"))
             assertEquals(0,editor.selects);assertEquals(0,editor.commits)
         }
     }
