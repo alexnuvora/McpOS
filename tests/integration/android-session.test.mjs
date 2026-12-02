@@ -119,6 +119,21 @@ test("Android status and capture require a local session; Windows remains the de
   for(const args of [{...fast,fastMode:false},{...fast,action:"batch"},{...fast,checkpointTap:{...checkpointTap,beforeRegion:region}},{...fast,steps:[{...fast.steps[0],alsoVerifyRegion:{...region,right:0.11}}]},{...fast,steps:[{...fast.steps[0],verifyRegion:{...region,beforeColor:"blue"}}]},{...fast,afterScreenshot:false}]){
     assert.equal((await action(args)).isError,true,JSON.stringify(args));
   }
+  const letter={action:"key",key:"character",text:"a",packageName:"com.sec.android.app.sbrowser"};
+  assert.equal((await action(letter)).isError,true);
+  await beat({android_status_enabled:true,android_capture_version:1,android_controls_enabled:true,android_control_version:6});
+  const v9=await admin.from("mcpos_devices").select("relay_version").eq("id",phone).single();assert.ifError(v9.error);assert.equal(v9.data.relay_version,9);
+  for(const args of [letter,{action:"key",key:"space",packageName:letter.packageName},{action:"key",key:"backspace",packageName:letter.packageName}]){
+    const res=await action(args);assert.notEqual(res.isError,true,JSON.stringify(res.content));
+    const id=JSON.parse(res.content[0].text).commandId;
+    const q=await admin.from("mcpos_device_commands").select("command,payload").eq("id",id).single();
+    assert.ifError(q.error);assert.equal(q.data.command,"input.keyboard.shortcut");assert.equal(q.data.payload.key,args.key);
+    assert.equal(q.data.payload.package,letter.packageName);
+    if(args.text)assert.equal(q.data.payload.text,args.text);
+  }
+  for(const args of [{...letter,text:"ab"},{...letter,text:" "},{...letter,packageName:pkg},{...letter,key:"space"}]){
+    assert.equal((await action(args)).isError,true);
+  }
   await beat({android_status_enabled:true,android_capture_version:0,android_controls_enabled:true,android_control_version:5});
   assert.equal((await action(fast)).isError,true);
   await beat({android_status_enabled:true,android_capture_version:0,android_controls_enabled:true,android_control_version:4});
