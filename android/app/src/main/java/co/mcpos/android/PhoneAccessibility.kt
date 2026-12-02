@@ -528,6 +528,7 @@ class PhoneAccessibility: AccessibilityService() {
                         if(!ok){failText("Android rejected text replacement.");return}
                         // Never return editable contents or retry an input after dispatch.
                         main.postDelayed({
+                            if(once.get())return@postDelayed
                             textVerified=false
                             val current=rootFor(s,r)
                             try{
