@@ -12,6 +12,21 @@ class AutoPolicyTest {
             assertFalse(AutoPolicy.approve(true,command,true,false,action))
         }
     }
+    @Test fun browserInputRejectsUnknownAndSensitiveEditors(){
+        val pkg="com.sec.android.app.sbrowser"
+        val multiline=0x20000
+        for(variation in listOf(0,0x50,0xa0)){
+            assertTrue(AutoPolicy.browserEditorAllowed(pkg,multiline or 1 or variation,0,"Summary"))
+        }
+        for(type in listOf(0,1,2,multiline or 2,multiline or 0x81,multiline or 0x91,multiline or 0xe1,multiline or 0xd1,multiline or 0x11,multiline or 0x21)){
+            assertFalse(AutoPolicy.browserEditorAllowed(pkg,type,0,"Summary"))
+        }
+        for(label in listOf("Password","Security code","OTP","Payment card","Secret token","Private account")){
+            assertFalse(AutoPolicy.browserEditorAllowed(pkg,multiline or 1,0,label))
+        }
+        assertFalse(AutoPolicy.browserEditorAllowed(pkg,multiline or 1,0x1000000,"Summary"))
+        assertFalse(AutoPolicy.browserEditorAllowed("com.example.other",multiline or 1,0,"Summary"))
+    }
     @Test fun keyboardRecoveryRequiresEveryLocalGate(){
         for(auto in listOf(false,true))for(optedIn in listOf(false,true))
             for(authorized in listOf(false,true))for(allowed in listOf(false,true))
