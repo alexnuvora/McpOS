@@ -23,6 +23,10 @@ internal object AutoPolicy {
         val lower=label.lowercase(java.util.Locale.ROOT)
         return listOf("password","passcode","pin","security","verification","one-time","otp","payment","card","cvv","cvc","biometric","secret","token","auth","bank","account","private").none{lower.contains(it)}
     }
+    fun sensitiveStaticLabel(value:String):Boolean {
+        val label=value.trim().lowercase(java.util.Locale.ROOT)
+        return Regex("""^(?:enter (?:your )?)?(?:password|passcode|pin code|security code|verification code|one[- ]time code|otp|payment card|credit card number|card number|cvv|cvc)(?:\s*[:：].*|\s*)$""").matches(label)
+    }
     data class Window(val id:Int,val type:Int,val active:Boolean,val focused:Boolean,val pkg:String?)
     // Android window types: APPLICATION=1, INPUT_METHOD=2. The IME can become
     // active while the application retains input focus. Never select a background

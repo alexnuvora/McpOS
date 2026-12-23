@@ -62,6 +62,10 @@ class AutoPolicyTest {
         assertTrue(AutoPolicy.keyboardLabels("space","a").isEmpty())
         assertTrue(AutoPolicy.keyboardLabels("enter","").isEmpty())
     }
+    @Test fun staticSecurityLabelsAreProtectedWithoutTreatingOrdinaryTextAsSecret(){
+        for(value in listOf("Verification code", "Enter your password", "OTP: 123456", "CVV", "Card number:"))assertTrue(AutoPolicy.sensitiveStaticLabel(value))
+        for(value in listOf("Search", "Password help is available", "Our security code policy", "", "Business contact"))assertFalse(AutoPolicy.sensitiveStaticLabel(value))
+    }
     @Test fun keyboardRecoveryRequiresEveryLocalGate(){
         for(auto in listOf(false,true))for(optedIn in listOf(false,true))
             for(authorized in listOf(false,true))for(allowed in listOf(false,true))

@@ -85,7 +85,7 @@ function makeServer(client: McpClient) {
         authenticatedClient: client.client_name,
         mode: "outbound-device-relay",
         executionMode: "permission-gated",
-        availableTools: ["mcpos_execute_task", "mcpos_get_task_status", "mcpos_cancel_task", "mcpos_status", "mcpos_capabilities", "mcpos_list_devices", "mcpos_request_desktop_status", "mcpos_capture_screen", "mcpos_get_accessibility_snapshot", "mcpos_access_approved_files", "mcpos_request_input_action", "mcpos_browser_automation", "mcpos_get_command_status", "mcpos_profile", "mcpos_get_audit_history"],
+        availableTools: ["mcpos_execute_task", "mcpos_get_task_status", "mcpos_cancel_task", "mcpos_status", "mcpos_capabilities", "mcpos_list_devices", "mcpos_request_desktop_status", "mcpos_android_action", "mcpos_capture_screen", "mcpos_get_accessibility_snapshot", "mcpos_access_approved_files", "mcpos_request_input_action", "mcpos_browser_automation", "mcpos_get_command_status", "mcpos_profile", "mcpos_get_audit_history"],
       }, null, 2) }] };
     },
   );
@@ -106,6 +106,7 @@ function makeServer(client: McpClient) {
         enabled: ["per-client bearer authentication", "workspace status", "capability discovery", "paired-device listing", "outbound command polling", "read-only desktop status request", "one-shot JPEG screen capture", "bounded read-only Windows application discovery", "read-only approved-folder text access", "one-shot pointer and text-entry actions with local approval", "isolated browser navigation and selector automation", "paginated audit history and session revocation", "OAuth 2.1 authorization-code with PKCE and rotating refresh tokens"],
         permissionGated: ["screen capture local switch", "Windows accessibility local switch", "native folder-picker grants", "fresh local approval for every input action", "isolated browser local switch and fresh approval for navigation/click/type"],
         desktop023: ["ordered MCP tasks and task progress", "optional screenshots after actions", "snapshot-bound browser elements and same-origin frames", "native window controls and browser shortcuts", "clipboard writes", "application launching and focus", "locally selected browser file transfers", "per-task action permissions", "WebSocket relay with HTTP fallback", "multi-monitor capture and pointer coordinates"],
+        android: ["visible, time-limited Android connection", "locally selected apps without a numeric selection cap in Android 0.2.12+", "active approved app inspection and gestures", "app-window-only screenshot observation with consent (Android 14+)", "bounded pointer and visual batches", "non-sensitive text and keyboard input with local permission", "approved app launching; not hidden background interaction"],
         planned: includePlanned === false ? [] : [
           "full accessibility-tree inspection",
           "file writes and deletes",
@@ -214,7 +215,8 @@ function makeServer(client: McpClient) {
     if(!client.scopes.includes("workspace.read"))return scopeError("workspace.read");
     if(!client.scopes.includes(scope))return scopeError(scope);
     if(afterScreenshot&&!client.scopes.includes("screen.capture"))return scopeError("screen.capture");
-    if(packageName.startsWith("com.android.")||packageName==="android"||packageName==="co.mcpos.android"||/permissioncontroller|packageinstaller|launcher/i.test(packageName))return denied("System, security and companion apps cannot be controlled.");
+    if(action==="snapshot"&&afterScreenshot===true)return denied("Snapshot returns interface labels. Use observe with afterScreenshot:true for a read-only app screenshot.");
+    if(packageName.startsWith("com.android.")||packageName==="android"||packageName==="co.mcpos.android"||packageName==="com.mobiauth"||/permissioncontroller|packageinstaller|launcher|authenticator/i.test(packageName))return denied("System, security and companion apps cannot be controlled.");
     const pointerValid=(step:{action:string;x?:number;y?:number;endX?:number;endY?:number;direction?:string;durationMs?:number})=>{
       if(step.action==="scroll")return !!step.direction;
       if(!["tap","swipe","drag"].includes(step.action))return false;

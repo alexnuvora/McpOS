@@ -41,9 +41,9 @@ class ControlSession:Service(){
     private var allowed=emptySet<String>()
     @Volatile private var executing=false
     private val notifications get()=getSystemService(NotificationManager::class.java)
-    internal fun valid(r:LocalRequest)=active && current===this && System.currentTimeMillis()<r.expiry && SystemClock.elapsedRealtime()<deadline && notifications.areNotificationsEnabled() && !getSystemService(KeyguardManager::class.java).isDeviceLocked
-    internal fun allowedPackage(pkg:String)=controls && pkg in allowed && !pkg.startsWith("com.android.") && !pkg.contains("launcher",ignoreCase=true) && !pkg.contains("permissioncontroller",ignoreCase=true) && !pkg.contains("packageinstaller",ignoreCase=true) && pkg!="android" && pkg!=packageName && pkg!="com.google.android.permissioncontroller" && pkg!="com.samsung.android.packageinstaller"
-    internal fun captureValid()=active && current===this && SystemClock.elapsedRealtime()<deadline && notifications.areNotificationsEnabled() && !getSystemService(KeyguardManager::class.java).isDeviceLocked
+    internal fun valid(r:LocalRequest)=active && current===this && System.currentTimeMillis()<r.expiry && SystemClock.elapsedRealtime()<deadline && notifications.areNotificationsEnabled() && notifications.getNotificationChannel(CHANNEL)?.importance!=NotificationManager.IMPORTANCE_NONE && !getSystemService(KeyguardManager::class.java).isDeviceLocked
+    internal fun allowedPackage(pkg:String)=AppSelection.allowed(pkg,allowed,controls,packageName)
+    internal fun captureValid()=active && current===this && SystemClock.elapsedRealtime()<deadline && notifications.areNotificationsEnabled() && notifications.getNotificationChannel(CHANNEL)?.importance!=NotificationManager.IMPORTANCE_NONE && !getSystemService(KeyguardManager::class.java).isDeviceLocked
     internal fun captureFinished(){executing=false}
     internal fun status()=if(active) "Connected • "+(if(auto)"AUTO" else "MANUAL")+" • "+lastOutcome+(if(lastError!="none")" ("+lastError+")" else "") else "Connection stopped"
     private fun canControl()=controls && PhoneAccessibility.instance!=null && allowed.isNotEmpty()
@@ -69,7 +69,7 @@ class ControlSession:Service(){
         catch(_:Exception){stopSelf();return START_NOT_STICKY}
         credential=runCatching{CredentialVault(this).load()}.getOrNull()
         if(credential==null){stopSelf();return START_NOT_STICKY}
-        allowed=intent?.getStringArrayListExtra("allowed")?.toSet()?:emptySet()
+        allowed=intent?.getStringArrayListExtra("allowed")?.filter{AppSelection.eligible(it,packageName)}?.toSet()?:emptySet()
         controls=intent?.getBooleanExtra("controls",false)==true
         share=intent?.getBooleanExtra("share",false)==true
         deadline=SystemClock.elapsedRealtime()+30*60*1000
@@ -175,6 +175,12 @@ class ControlSession:Service(){
         lastOutcome=if(error==null)"completed" else "failed"
         lastError=when {
             error==null -> "none"
+            error.startsWith("Target app not active") -> "target_not_active"
+            error.startsWith("Target contains protected content") -> "target_protected"
+            error.startsWith("Target accessibility tree limit") -> "accessibility_tree_limit"
+            error.startsWith("Target window unavailable") -> "window_unavailable"
+            error.startsWith("App observation failed") -> "observation_failed"
+            error.startsWith("Local permission unavailable") -> "local_permission_unavailable"
             error.startsWith("The approved app is not active") -> "target_not_active_or_protected"
             error.startsWith("Keyboard editor") -> "keyboard_editor_unavailable"
             error.startsWith("Keyboard window") -> "keyboard_window_unavailable"

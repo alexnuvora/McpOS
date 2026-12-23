@@ -41,40 +41,50 @@ class PhoneAccessibility: AccessibilityService() {
     override fun onDestroy(){restoreKeyboardMode();if(instance===this)instance=null;super.onDestroy()}
     private fun protectedNode(node:AccessibilityNodeInfo):Boolean{
         if(node.isPassword)return true
+        if(!node.isEditable && AutoPolicy.sensitiveStaticLabel(node.text?.toString().orEmpty()))return true
         if(Build.VERSION.SDK_INT>=34 && node.isAccessibilityDataSensitive)return true
         val type=node.inputType and 0xfff
         if(type==129 || type==145 || type==225 || type==18)return true
         val label=(node.viewIdResourceName.orEmpty()+" "+(node.contentDescription?.toString() ?: "")+" "+(node.hintText?.toString() ?: "")).lowercase()
         return listOf("password","passcode","pin code","pincode","security code","verification code","one-time code","otp","payment card","credit card","card number","cvv","cvc","biometric").any{label.contains(it)}
     }
-    private fun safeTree(root:AccessibilityNodeInfo):Boolean{
+    private fun treeRejection(root:AccessibilityNodeInfo):String? {
         var visited=0
-        fun scan(n:AccessibilityNodeInfo,depth:Int):Boolean{
-            if(++visited>500 || depth>32)return false
-            if(protectedNode(n))return false
+        fun scan(n:AccessibilityNodeInfo,depth:Int):String? {
+            if(++visited>500 || depth>32)return "Target accessibility tree limit reached; no action performed."
+            if(protectedNode(n))return "Target contains protected content; no action performed."
             for(i in 0 until n.childCount){
                 val c=n.getChild(i)?:continue
-                try{if(!scan(c,depth+1))return false}finally{c.recycle()}
+                try{scan(c,depth+1)?.let{return it}}finally{c.recycle()}
             }
-            return true
+            return null
         }
         return scan(root,0)
     }
-    private fun rootFor(s:ControlSession,r:LocalRequest):AccessibilityNodeInfo?{
+    // Reasons are fixed strings only. Never include labels, text or other screen contents.
+    private fun rootFor(s:ControlSession,r:LocalRequest,rejected:(String)->Unit={}):AccessibilityNodeInfo? {
+        fun fail(reason:String):AccessibilityNodeInfo? { rejected(reason);return null }
         val pkg=r.payload.optString("package")
-        if(!s.valid(r)||!s.allowedPackage(pkg)||instance!==this)return null
-        val ws=windows
-        try{
-            val states=ws.map{window->
-                val node=window.root
-                try{AutoPolicy.Window(window.id,window.type,window.isActive,window.isFocused,node?.packageName?.toString())}
-                finally{node?.recycle()}
-            }
-            val id=AutoPolicy.appWindow(states,pkg)?:return null
-            val root=ws.singleOrNull{it.id==id}?.root?:return null
-            if(root.packageName?.toString()!=pkg||!safeTree(root)){root.recycle();return null}
-            return root
-        }finally{ws.forEach{it.recycle()}}
+        if(!s.valid(r)||!s.allowedPackage(pkg)||instance!==this)return fail("Local permission unavailable.")
+        return try {
+            val ws=windows
+            try {
+                val states=ws.map{window->
+                    val node=window.root
+                    try{AutoPolicy.Window(window.id,window.type,window.isActive,window.isFocused,node?.packageName?.toString())}
+                    finally{node?.recycle()}
+                }
+                val id=AutoPolicy.appWindow(states,pkg)?:return fail("Target app not active or window focus is ambiguous.")
+                val root=ws.singleOrNull{it.id==id}?.root?:return fail("Target window unavailable.")
+                var keep=false
+                try {
+                    if(root.packageName?.toString()!=pkg)return fail("Target app not active or window focus is ambiguous.")
+                    treeRejection(root)?.let{return fail(it)}
+                    keep=true
+                    root
+                }finally{if(!keep)root.recycle()}
+            }finally{ws.forEach{it.recycle()}}
+        }catch(_:Exception){fail("Target window unavailable.")}
     }
     private fun bounds(node:AccessibilityNodeInfo)=Rect().also{node.getBoundsInScreen(it)}
     private fun validFocusedEditor(n:AccessibilityNodeInfo,root:AccessibilityNodeInfo,pkg:String):Boolean =
@@ -255,8 +265,14 @@ class PhoneAccessibility: AccessibilityService() {
         val area=Rect(minOf(start.first,end.first).toInt(),minOf(start.second,end.second).toInt(),maxOf(start.first,end.first).toInt()+1,maxOf(start.second,end.second).toInt()+1)
         val ws=windows
         try{
-            val target=ws.firstOrNull{it.id==root.windowId}
-            if(target==null||!target.isActive){callback(false);return}
+            val states=ws.map{window->
+                val node=window.root
+                try{AutoPolicy.Window(window.id,window.type,window.isActive,window.isFocused,node?.packageName?.toString())}
+                finally{node?.recycle()}
+            }
+            val target=ws.singleOrNull{it.id==root.windowId}
+            if(target==null||AutoPolicy.appWindow(states,root.packageName?.toString().orEmpty())!=root.windowId||
+                bounds(root)!=b){callback(false);return}
             if(ws.any{it.id!=target.id&&it.layer>target.layer&&Rect.intersects(area,Rect().also{b->it.getBoundsInScreen(b)})}){callback(false);return}
         }finally{ws.forEach{it.recycle()}}
         val path=Path().apply{moveTo(start.first,start.second);if(swipe)lineTo(end.first,end.second)}
@@ -385,7 +401,8 @@ class PhoneAccessibility: AccessibilityService() {
                 if(checkpoint!=null)out.put("screenshot_stage","before_checkpoint")
                 finish(out)
             }
-            val initial=rootFor(s,r)?:run{finish(error="The approved app is not active, is sensitive, or could not be inspected.");return}
+            var rejection="Target window unavailable."
+            val initial=rootFor(s,r){rejection=it}?:run{finish(error=rejection);return}
             val originalWindow=initial.windowId
             val originalBounds=bounds(initial);initial.recycle()
             fun sameWindow():Boolean{
@@ -513,11 +530,20 @@ class PhoneAccessibility: AccessibilityService() {
             textVerified?.let{value.put("text_verified",it)}
             // Screenshots are optional, explicitly approved, app-window-only, and never used as a fallback on older Android.
             if(!after){finish(value);return}
+            value.put("captured",false)
+            fun finishCapture(reason:String?=null){
+                if(once.get())return
+                if(reason!=null){
+                    if(action=="observe"){finish(error="App observation failed: "+reason);return}
+                    value.put("screenshot",reason)
+                }
+                finish(value)
+            }
             main.postDelayed({
                 if(once.get())return@postDelayed
                 val root=rootFor(s,r)
                 if(root==null||Build.VERSION.SDK_INT<34){
-                    root?.recycle();finish(value.put("screenshot","Unavailable: approved app is no longer active or API <34."));return@postDelayed
+                    root?.recycle();finishCapture("Approved app is no longer active or API <34.");return@postDelayed
                 }
                 val windowId=root.windowId;root.recycle()
                 try{
@@ -525,13 +551,14 @@ class PhoneAccessibility: AccessibilityService() {
                         override fun onSuccess(result:ScreenshotResult){
                             val buffer=result.hardwareBuffer
                             try{
-                                if(!s.valid(r)||once.get()){finish(value.put("screenshot","Cancelled"));return}
+                                if(once.get())return
+                                if(!s.valid(r)){finishCapture("Cancelled.");return}
                                 val check=rootFor(s,r)
                                 val matches=check?.windowId==windowId
                                 check?.recycle()
-                                if(!matches){finish(value.put("screenshot","Target changed"));return}
+                                if(!matches){finishCapture("Target changed.");return}
                                 val bitmap=Bitmap.wrapHardwareBuffer(buffer,result.colorSpace)?.copy(Bitmap.Config.ARGB_8888,false)
-                                if(bitmap==null){finish(value.put("screenshot","Unavailable"));return}
+                                if(bitmap==null){finishCapture("Unavailable.");return}
                                 try{
                                     val scale=minOf(1.0,1440.0/maxOf(bitmap.width,bitmap.height))
                                     val w=(bitmap.width*scale).toInt().coerceAtLeast(1)
@@ -540,23 +567,24 @@ class PhoneAccessibility: AccessibilityService() {
                                     try{
                                         val output=ByteArrayOutputStream()
                                         if(resized.compress(Bitmap.CompressFormat.JPEG,70,output)&&output.size()<3_000_000)
-                                            value.put("image_base64",Base64.encodeToString(output.toByteArray(),Base64.NO_WRAP)).put("mime_type","image/jpeg").put("width",w).put("height",h)
+                                            value.put("captured",true).put("image_base64",Base64.encodeToString(output.toByteArray(),Base64.NO_WRAP)).put("mime_type","image/jpeg").put("width",w).put("height",h)
                                         else value.put("screenshot","Too large or unavailable")
                                     }finally{if(resized!==bitmap)resized.recycle()}
                                 }finally{bitmap.recycle()}
-                                finish(value)
-                            }catch(_:Exception){finish(value.put("screenshot","Unavailable"))}finally{buffer.close()}
+                                if(value.optBoolean("captured"))finishCapture() else finishCapture("Too large or unavailable.")
+                            }catch(_:Exception){if(!once.get())finishCapture("Unavailable.")}finally{buffer.close()}
                         }
-                        override fun onFailure(errorCode:Int){finish(value.put("screenshot","Android declined capture ("+errorCode+")."))}
+                        override fun onFailure(errorCode:Int){if(!once.get())finishCapture("Android declined capture ("+errorCode+").")}
                     })
-                    main.postDelayed({finish(value.put("screenshot","Timed out"))},3500)
-                }catch(_:Exception){finish(value.put("screenshot","Unavailable"))}
+                    main.postDelayed({if(!once.get())finishCapture("Timed out.")},3500)
+                }catch(_:Exception){finishCapture("Unavailable.")}
             },350)
         }
         if(action=="observe"&&r.command=="desktop.accessibility"){
             if(!after){finish(error="App screenshot sharing is not approved.");return}
-            val root=rootFor(s,r)
-            if(root==null){finish(error="The approved app is not active, is sensitive, or could not be inspected.");return}
+            var rejection="Target window unavailable."
+            val root=rootFor(s,r){rejection=it}
+            if(root==null){finish(error=rejection);return}
             root.recycle();result(true);return
         }
         if(action=="launch"&&r.command=="desktop.launch"){
@@ -564,19 +592,33 @@ class PhoneAccessibility: AccessibilityService() {
                 val launch=packageManager.getLaunchIntentForPackage(pkg)
                 if(launch==null){finish(error="Approved app is not launchable.");return}
                 startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                main.postDelayed({
-                    val active=rootFor(s,r)
-                    val ok=active!=null;active?.recycle()
-                    result(ok)
-                },1000)
+                fun confirmLaunch(attempt:Int){
+                    if(once.get())return
+                    var rejection="Target window unavailable."
+                    val active=rootFor(s,r){rejection=it}
+                    if(active!=null){active.recycle();result(true);return}
+                    if(attempt<4 && s.valid(r) && s.allowedPackage(pkg) &&
+                        (rejection.startsWith("Target app not active")||rejection.startsWith("Target window unavailable"))){
+                        main.postDelayed({confirmLaunch(attempt+1)},500)
+                    }else finish(error=rejection)
+                }
+                main.postDelayed({confirmLaunch(1)},1000)
             }catch(_:Exception){finish(error="Android could not launch the approved app.")}
             return
         }
-        val root=rootFor(s,r)?:run{finish(error="The approved app is not active, is sensitive, or could not be inspected.");return}
+        var rejection="Target window unavailable."
+        val root=rootFor(s,r){rejection=it}?:run{finish(error=rejection);return}
         try{
             when {
                 action=="snapshot"&&r.command=="desktop.accessibility" -> finish(snapshot(root))
-                action=="tap"&&r.command=="input.pointer.click" -> gesture(root,p,false,::result)
+                action=="tap"&&r.command=="input.pointer.click" -> {
+                    val windowId=root.windowId;val originalBounds=bounds(root)
+                    gesture(root,p,false,::result){
+                        val fresh=rootFor(s,r)
+                        val ok=fresh!=null&&fresh.windowId==windowId&&bounds(fresh)==originalBounds
+                        fresh?.recycle();ok
+                    }
+                }
                 (action=="swipe"||action=="drag")&&r.command=="input.pointer.scroll" -> {
                     val windowId=root.windowId
                     val originalBounds=bounds(root)
@@ -607,7 +649,12 @@ class PhoneAccessibility: AccessibilityService() {
                     else if(p.optBoolean("gestureFallback")){
                         val down=p.optString("direction")=="down"
                         val fallback=JSONObject().put("x",0.5).put("y",if(down)0.72 else 0.28).put("endX",0.5).put("endY",if(down)0.28 else 0.72).put("durationMs",450)
-                        gesture(root,fallback,true,::result)
+                        val windowId=root.windowId;val originalBounds=bounds(root)
+                        gesture(root,fallback,true,::result){
+                            val fresh=rootFor(s,r)
+                            val ok=fresh!=null&&fresh.windowId==windowId&&bounds(fresh)==originalBounds
+                            fresh?.recycle();ok
+                        }
                     }else result(false)
                 }
                 action=="text"&&r.command=="input.keyboard.type" -> {

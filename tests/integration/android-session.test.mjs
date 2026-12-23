@@ -37,6 +37,8 @@ test("Android status and capture require a local session; Windows remains the de
   assert.equal(rows.data.find(x=>x.id===JSON.parse(status.content[0].text).commandId).device_id,phone);
   assert.equal(rows.data.find(x=>x.id===JSON.parse(capture.content[0].text).commandId).device_id,phone);
   assert.equal(rows.data.find(x=>x.id===JSON.parse(defaultStatus.content[0].text).commandId).device_id,pc);
+  const advertised=await call("mcpos_status");
+  assert.ok(JSON.parse(advertised.content[0].text).availableTools.includes("mcpos_android_action"));
   const pkg="com.example.testapp";
   const action=(args)=>call("mcpos_android_action",{deviceId:phone,packageName:pkg,...args});
   assert.equal((await action({action:"snapshot"})).isError,true);
@@ -45,6 +47,8 @@ test("Android status and capture require a local session; Windows remains the de
   assert.equal((await action({action:"swipe",x:0.4,y:0.4,endX:0.6})).isError,true);
   assert.equal((await action({action:"snapshot",deviceId:pc})).isError,true);
   assert.equal((await action({action:"launch",packageName:"com.android.settings"})).isError,true);
+  assert.equal((await action({action:"launch",packageName:"com.azure.authenticator"})).isError,true);
+  assert.equal((await action({action:"snapshot",afterScreenshot:true})).isError,true);
   const expected=[
     [{action:"snapshot"},"desktop.accessibility"],
     [{action:"tap",x:0.4,y:0.5,afterScreenshot:true},"input.pointer.click"],
