@@ -40,7 +40,7 @@ test("Android status and capture require a local session; Windows remains the de
   const advertised=await call("mcpos_status");
   assert.ok(JSON.parse(advertised.content[0].text).availableTools.includes("mcpos_android_action"));
   const pkg="com.example.testapp";
-  const action=(args)=>call("mcpos_android_action",{deviceId:phone,packageName:pkg,...args});
+  const action=(args)=>call("mcpos_android_action",{deviceId:phone,packageName:pkg,waitMs:0,...args});
   assert.equal((await action({action:"snapshot"})).isError,true);
   await beat({android_status_enabled:true,android_capture_version:1,android_controls_enabled:true});
   assert.equal((await action({action:"tap",x:0.4})).isError,true);
@@ -52,6 +52,7 @@ test("Android status and capture require a local session; Windows remains the de
   const expected=[
     [{action:"snapshot"},"desktop.accessibility"],
     [{action:"tap",x:0.4,y:0.5,afterScreenshot:true},"input.pointer.click"],
+    [{action:"tap",x:0.4,y:0.5,afterScreenshot:false},"input.pointer.click"],
     [{action:"swipe",x:0.4,y:0.5,endX:0.6,endY:0.6},"input.pointer.scroll"],
     [{action:"scroll",direction:"down"},"input.pointer.scroll"],
     [{action:"text",text:"CI test"},"input.keyboard.type"],
@@ -64,7 +65,7 @@ test("Android status and capture require a local session; Windows remains the de
     const q=await admin.from("mcpos_device_commands").select("command,device_id,payload").eq("id",id).single();
     assert.ifError(q.error);assert.equal(q.data.command,command);assert.equal(q.data.device_id,phone);
     assert.equal(q.data.payload.android,true);assert.equal(q.data.payload.package,pkg);
-    assert.equal(q.data.payload.after,args.afterScreenshot===true);
+    assert.equal(q.data.payload.after,args.action!=="snapshot"&&args.afterScreenshot!==false);
   }
   const drag={action:"drag",x:0.4,y:0.5,endX:0.6,endY:0.6,durationMs:900};
   const batch={action:"batch",steps:[{action:"tap",x:0.4,y:0.5},drag,{action:"scroll",direction:"down",gestureFallback:true}],afterScreenshot:true};
@@ -92,6 +93,21 @@ test("Android status and capture require a local session; Windows remains the de
     const result=await admin.from("mcpos_device_commands").select("id",{count:"exact",head:true}).eq("device_id",phone);
     assert.ifError(result.error);return result.count;
   }
+  // Simulate a companion completing a tap while the original MCP request is open.
+  const tap=action({action:"tap",x:0.314,y:0.271,waitMs:undefined});
+  let command;
+  for(let i=0;i<60&&!command;i++){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    const lookup=await admin.from("mcpos_device_commands").select("id,payload").eq("device_id",phone).contains("payload",{x:0.314,y:0.271}).maybeSingle();
+    assert.ifError(lookup.error);command=lookup.data;
+  }
+  assert.ok(command?.payload.after);
+  const image="/9j/2Q==";
+  const done=await admin.from("mcpos_device_commands").update({status:"completed",claimed_at:new Date().toISOString(),completed_at:new Date().toISOString(),result:{platform:"android",action:"tap",image_base64:image,mime_type:"image/jpeg"}}).eq("id",command.id);
+  assert.ifError(done.error);
+  const inline=await tap;
+  assert.equal(JSON.parse(inline.content[0].text).commandId,command.id);
+  assert.deepEqual(inline.content.filter(item=>item.type==="image"),[{type:"image",data:image,mimeType:"image/jpeg"}]);
   const priorCount=await queuedCount();
   const waiting=await action({...observe,waitMs:400});
   assert.equal(await queuedCount(),priorCount+1,"polling must not duplicate commands");
@@ -159,6 +175,9 @@ test("Android status and capture require a local session; Windows remains the de
   assert.equal((await action(visualBatch)).isError,true);
   await beat({android_status_enabled:true,android_capture_version:0,android_controls_enabled:true,android_control_version:2});
   assert.equal((await action(batch)).isError,true);
+  const noCapture=await action({action:"tap",x:0.5,y:0.4});
+  const noCaptureRow=await admin.from("mcpos_device_commands").select("payload").eq("id",JSON.parse(noCapture.content[0].text).commandId).single();
+  assert.ifError(noCaptureRow.error);assert.equal(noCaptureRow.data.payload.after,false);
   await beat({android_status_enabled:true,android_capture_version:0,android_controls_enabled:false});
   assert.equal((await action({action:"snapshot"})).isError,true);
   await beat({android_status_enabled:false});

@@ -191,7 +191,7 @@ function makeServer(client: McpClient) {
   const androidRegion=z.object({left:z.number().min(0).max(1),top:z.number().min(0).max(1),right:z.number().min(0).max(1),bottom:z.number().min(0).max(1),minChanged:z.number().min(0.03).max(0.9).optional(),beforeColor:z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),afterColor:z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),minColorMatch:z.number().min(0.1).max(1).optional(),colorTolerance:z.number().int().min(0).max(150).optional()});
   server.registerTool("mcpos_android_action", {
     title: "Request an approved Android app action",
-    description: "Use waitMs:8000 with afterScreenshot:true for single-call visual feedback when permitted. Resume pending commands by ID, never repeat input. Target one explicit paired Android device and a locally selected app package. The phone enforces its locally selected Manual or Auto mode. Snapshot visible UI, observe an active app without touching it, tap/swipe/drag or batch up to six same-app pointer actions, or visual_batch up to 30 steps on Android 0.2.4+ with a required changed-region test after each step. Drag duration must be 400–1800 ms, or 200–1800 ms in opt-in fastMode on Android 0.2.5+. Visual steps can require source/destination colour predicates using beforeColor/afterColor (#RRGGBB) and alsoVerifyRegion. checkpointTap attempts a pre-authorized tap on completion or visual failure only if its beforeRegion colour matches; afterRegion checks the outcome. Returned screenshot precedes the checkpoint tap. Visual checks are not semantic proof. in normalized app bounds (0.03–0.97), scroll, replace focused non-sensitive text, press Back/Enter or, on Android 0.2.9+, press a visible keyboard character/space/backspace (requires local keyboard opt-in), or launch/switch to an approved app. afterScreenshot requires local permission for one final app-window screenshot (Android 14+). Never use on password, payment, security or other sensitive screens.",
+    description: "Returns results and an approved app screenshot automatically as soon as available (up to 8 seconds by default, 20 for batches). Set afterScreenshot:false to skip optional capture or waitMs:0 to queue only. Resume pending commands by ID, never repeat input. Target one explicit paired Android device and a locally selected app package. The phone enforces its locally selected Manual or Auto mode. Snapshot visible UI, observe an active app without touching it, tap/swipe/drag or batch up to six same-app pointer actions, or visual_batch up to 30 steps on Android 0.2.4+ with a required changed-region test after each step. Drag duration must be 400–1800 ms, or 200–1800 ms in opt-in fastMode on Android 0.2.5+. Visual steps can require source/destination colour predicates using beforeColor/afterColor (#RRGGBB) and alsoVerifyRegion. checkpointTap attempts a pre-authorized tap on completion or visual failure only if its beforeRegion colour matches; afterRegion checks the outcome. Returned screenshot precedes the checkpoint tap. Visual checks are not semantic proof. in normalized app bounds (0.03–0.97), scroll, replace focused non-sensitive text, press Back/Enter or, on Android 0.2.9+, press a visible keyboard character/space/backspace (requires local keyboard opt-in), or launch/switch to an approved app. afterScreenshot requires local permission for one final app-window screenshot (Android 14+). Never use on password, payment, security or other sensitive screens.",
     annotations: {readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true},
     _meta:{securitySchemes:[{type:"oauth2",scopes:["workspace.read","screen.accessibility","input.pointer","input.keyboard","screen.capture"]}]},
     inputSchema:z.object({
@@ -209,7 +209,9 @@ function makeServer(client: McpClient) {
       key:z.enum(["back","enter","character","space","backspace"]).optional(),afterScreenshot:z.boolean().optional()
     }),
   },async (args)=>{
-    const {deviceId,packageName,action,afterScreenshot}=args;
+    const {deviceId,packageName,action}=args;
+    const waitMs=args.waitMs??(action==="batch"||action==="visual_batch"?20000:8000);
+    let afterScreenshot=args.afterScreenshot??(action!=="snapshot"&&client.scopes.includes("screen.capture"));
     const denied=(text:string)=>({isError:true,content:[{type:"text" as const,text}]});
     const mapping={observe:["desktop.accessibility","screen.accessibility","screen.accessibility"],visual_batch:["input.pointer.scroll","input.pointer","input.pointer"],snapshot:["desktop.accessibility","screen.accessibility","screen.accessibility"],tap:["input.pointer.click","input.pointer","input.pointer"],swipe:["input.pointer.scroll","input.pointer","input.pointer"],drag:["input.pointer.scroll","input.pointer","input.pointer"],batch:["input.pointer.scroll","input.pointer","input.pointer"],scroll:["input.pointer.scroll","input.pointer","input.pointer"],text:["input.keyboard.type","input.keyboard","input.keyboard"],key:["input.keyboard.shortcut","input.keyboard","input.keyboard"],launch:["desktop.launch","input.keyboard","apps.launch"]} as const;
     const [command,scope,capability]=mapping[action];
@@ -257,7 +259,10 @@ function makeServer(client: McpClient) {
     if((action==="drag"||action==="batch"||args.gestureFallback)&&device.relay_version<5)return denied("Android 0.2.2 alpha or later is required.");
     if(afterScreenshot){
       const screen=await supabaseRest(`mcpos_device_permissions?select=enabled&device_id=eq.${device.id}&capability=eq.screen.capture&limit=1`);
-      if(!screen.ok||!(await screen.json())[0]?.enabled)return denied("Android screenshot sharing is not enabled locally.");
+      if(!screen.ok||!(await screen.json())[0]?.enabled){
+        if(visual||args.afterScreenshot===true)return denied("Android screenshot sharing is not enabled locally.");
+        afterScreenshot=false;
+      }
     }
     const permissions=await supabaseRest(`mcpos_device_permissions?select=enabled&device_id=eq.${device.id}&capability=eq.${capability}&limit=1`);
     if(!permissions.ok||!(await permissions.json())[0]?.enabled)return denied("This Android capability is not enabled locally.");
@@ -266,9 +271,9 @@ function makeServer(client: McpClient) {
     if(!queued.ok)return queueError(queued);
     const [row]=await queued.json();
     await supabaseRest("mcpos_device_audit",{method:"POST",headers:{Prefer:"return=minimal"},body:JSON.stringify({user_id:client.user_id,device_id:device.id,event_type:"android."+action+".requested",outcome:"success",metadata:{command_id:row.id,client_name:client.client_name}})});
-    if(args.waitMs){
+    if(waitMs){
       // Poll metadata only. Keep one-time image retrieval and scope checks in readCommand.
-      const deadline=Date.now()+args.waitMs;
+      const deadline=Date.now()+waitMs;
       let interval=180;
       try {
         while(Date.now()<deadline){
@@ -288,7 +293,7 @@ function makeServer(client: McpClient) {
         // The write succeeded. Preserve the ID even if the read failed.
       }
     }
-    return {content:[{type:"text",text:JSON.stringify({commandId:row.id,device:device.device_name,status:args.waitMs?"pending":"queued",nextStep:"Call mcpos_get_command_status. If the phone is in Manual mode, approve its notification first. Do not resubmit a pending action. Visual batches check changed pixels in specified regions; other batches report dispatch only. Neither proves semantic success."},null,2)}]};
+    return {content:[{type:"text",text:JSON.stringify({commandId:row.id,device:device.device_name,status:waitMs?"pending":"queued",nextStep:"Call mcpos_get_command_status. If the phone is in Manual mode, approve its notification first. Do not resubmit a pending action. Visual batches check changed pixels in specified regions; other batches report dispatch only. Neither proves semantic success."},null,2)}]};
   });
 
   server.registerTool(
