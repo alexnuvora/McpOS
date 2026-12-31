@@ -28,6 +28,24 @@ class LocalLoopTest {
         assertEquals(MovePermit.State.REFRESH,stale.state(152))
         assertFalse(stale.consume(152))
     }
+    @Test fun frameFirstDispatchesImmediatelyWhenGrantArrives(){
+        val p=MovePermit()
+        var count=0
+        p.whenResolved{if(p.consumeForFrame(190,10))count++}
+        assertEquals(0,count)
+        p.resolve(190,true)
+        p.resolve(200,true)
+        assertEquals(1,count)
+    }
+    @Test fun grantFirstUsesFreshFrameAndRejectsStaleFrames(){
+        val p=MovePermit()
+        p.resolve(300,true)
+        assertFalse(p.consumeForFrame(301,10))
+        var result=false
+        p.whenResolved{result=p.consumeForFrame(340,340)}
+        assertTrue(result)
+        assertFalse(p.consumeForFrame(341,341))
+    }
     @Test fun oneUpgradeForMultipleClaims(){
         val socket=ClaimChannel()
         val count=AtomicInteger()

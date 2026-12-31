@@ -6,10 +6,22 @@ internal class MovePermit {
     private var completed:Long?=null
     private var granted=false
     private var used=false
+    private var listener:(()->Unit)?=null
+    fun whenResolved(callback:()->Unit){
+        if(completed!=null)callback() else {
+            check(listener==null)
+            listener=callback
+        }
+    }
+    fun consumeForFrame(now:Long,sampledAt:Long):Boolean =
+        now-sampledAt in 0L..250L && consume(now)
     fun resolve(now:Long,allowed:Boolean){
         if(completed!=null || used)return
         completed=now
         granted=allowed
+        val callback=listener
+        listener=null
+        callback?.invoke()
     }
     fun state(now:Long):State {
         if(used)return State.USED

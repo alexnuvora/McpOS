@@ -481,18 +481,10 @@ class PhoneAccessibility: AccessibilityService() {
                         val dispatchedAt=clock()
                         val interval=lastDispatch?.let{dispatchedAt-it}
                         lastDispatch=dispatchedAt
-                        // Overlap only the next authorization request with this gesture.
-                        // It cannot cause a gesture, and expires if observation stalls.
+                        // Start authorization at gesture completion so it overlaps the
+                        // verification frame without expiring during the drag.
                         var upcoming:MovePermit?=null
-                        var gestureFinished=false
-                        if(fast && i<parsed.lastIndex){
-                            val lead=if(actionName=="drag")step.optLong("durationMs",900)-160L else 0L
-                            main.postDelayed({
-                                if(!gestureFinished&&!once.get()&&s.valid(r)&&sameWindow())upcoming=requestPermit()
-                            },lead.coerceAtLeast(0L))
-                        }
                         execute(s,sub,!guarded&&after&&i==parsed.lastIndex){value,error->
-                            gestureFinished=true
                             if(error!=null){if(guarded)finishVisual(false,error) else endBatch(false,error);return@execute}
                             dispatchedCount++
                             val item=JSONObject().put("index",i).put("action",actionName).put("dispatched",value.optBoolean("dispatched"))
@@ -500,7 +492,7 @@ class PhoneAccessibility: AccessibilityService() {
                                 item.put("dispatch_offset_ms",dispatchedAt-batchStarted)
                                 interval?.let{item.put("dispatch_interval_ms",it)}
                                 item.put("gesture_ms",clock()-dispatchedAt)
-                                if(i<parsed.lastIndex&&upcoming==null)upcoming=requestPermit()
+                                if(i<parsed.lastIndex)upcoming=requestPermit()
                             }
                             results.put(item)
                             if(!guarded){
@@ -538,35 +530,43 @@ class PhoneAccessibility: AccessibilityService() {
                     if(fast){
                         // Keep only region samples. A matched frame can also be the
                         // next baseline when the next permit is already fresh.
-                        var permit=prepared?:requestPermit()
-                        var frames=0
+                        var permit=prepared
+                        var captures=0
                         fun watch(samples:List<IntArray>?){
                             if(once.get())return
                             if(!s.valid(r)||!sameWindow()){endBatch(false,"Target or session ended.");return}
-                            val now=clock()
-                            if(now-stepStarted>5000L){endBatch(false,"Timed out waiting for an authorized frame.");return}
-                            when(permit.state(now)){
-                                MovePermit.State.DENIED,MovePermit.State.USED->{endBatch(false,"Authorization ended.");return}
-                                MovePermit.State.REFRESH->permit=requestPermit()
-                                MovePermit.State.READY->if(samples!=null && samples.size==checks.size){
-                                    if(!checks.indices.all{j->colorMatch(checks[j],samples[j],"beforeColor")}){
-                                        results.put(JSONObject().put("index",i).put("action",actionName).put("dispatched",false).put("verified",false))
-                                        finishVisual(false,"Visual preconditions did not match; action not dispatched.");return
-                                    }
-                                    if(permit.consume(clock())){perform(samples);return}
+                            if(clock()-stepStarted>5000L){endBatch(false,"Timed out waiting for an authorized frame.");return}
+                            if(samples==null || samples.size!=checks.size){
+                                val delay=if(captures++==0)0L else 100L
+                                main.postDelayed({
+                                    if(!once.get()&&s.valid(r)&&sameWindow()){
+                                        visualSample(s,r,checks,originalWindow,originalBounds,::watch)
+                                    }else if(!once.get())endBatch(false,"Target or session ended.")
+                                },delay)
+                                return
+                            }
+                            if(!checks.indices.all{j->colorMatch(checks[j],samples[j],"beforeColor")}){
+                                results.put(JSONObject().put("index",i).put("action",actionName).put("dispatched",false).put("verified",false))
+                                finishVisual(false,"Visual preconditions did not match; action not dispatched.");return
+                            }
+                            val sampledAt=clock()
+                            val grant=permit?.takeUnless{it.state(sampledAt)==MovePermit.State.REFRESH}
+                                ?:requestPermit()
+                            permit=grant
+                            // React directly to the grant instead of polling it on the next
+                            // screenshot. A slow network must never authorize a stale frame.
+                            grant.whenResolved {
+                                if(once.get())return@whenResolved
+                                if(!s.valid(r)||!sameWindow()){endBatch(false,"Target or session ended.");return@whenResolved}
+                                val now=clock()
+                                if(now-stepStarted>5000L){endBatch(false,"Timed out waiting for an authorized frame.");return@whenResolved}
+                                if(grant.state(now)==MovePermit.State.DENIED){endBatch(false,"Authorization ended.");return@whenResolved}
+                                if(!grant.consumeForFrame(now,sampledAt)){
+                                    watch(null)
+                                    return@whenResolved
                                 }
-                                MovePermit.State.WAIT->Unit
+                                perform(samples)
                             }
-                            val delay=when {
-                                frames++==0 -> 0L
-                                samples==null -> 100L
-                                else -> 32L
-                            }
-                            main.postDelayed({
-                                if(!once.get()&&s.valid(r)&&sameWindow()){
-                                    visualSample(s,r,checks,originalWindow,originalBounds,::watch)
-                                }else if(!once.get())endBatch(false,"Target or session ended.")
-                            },delay)
                         }
                         watch(frame)
                     }else if(guarded){
