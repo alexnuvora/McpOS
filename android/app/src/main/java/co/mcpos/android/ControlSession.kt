@@ -26,6 +26,7 @@ class ControlSession:Service(){
     private var lastHeartbeat=0L
     private var lastReady:Boolean?=null
     private var pollFailures=0
+    private var interactiveUntil=0L
     private var share=false
     private var controls=false
     private var auto=false
@@ -41,9 +42,9 @@ class ControlSession:Service(){
     private var allowed=emptySet<String>()
     @Volatile private var executing=false
     private val notifications get()=getSystemService(NotificationManager::class.java)
-    internal fun valid(r:LocalRequest)=active && current===this && System.currentTimeMillis()<r.expiry && SystemClock.elapsedRealtime()<deadline && notifications.areNotificationsEnabled() && !getSystemService(KeyguardManager::class.java).isDeviceLocked
-    internal fun allowedPackage(pkg:String)=controls && pkg in allowed && !pkg.startsWith("com.android.") && !pkg.contains("launcher",ignoreCase=true) && !pkg.contains("permissioncontroller",ignoreCase=true) && !pkg.contains("packageinstaller",ignoreCase=true) && pkg!="android" && pkg!=packageName && pkg!="com.google.android.permissioncontroller" && pkg!="com.samsung.android.packageinstaller"
-    internal fun captureValid()=active && current===this && SystemClock.elapsedRealtime()<deadline && notifications.areNotificationsEnabled() && !getSystemService(KeyguardManager::class.java).isDeviceLocked
+    internal fun valid(r:LocalRequest)=active && current===this && System.currentTimeMillis()<r.expiry && SystemClock.elapsedRealtime()<deadline && notifications.areNotificationsEnabled() && notifications.getNotificationChannel(CHANNEL)?.importance!=NotificationManager.IMPORTANCE_NONE && !getSystemService(KeyguardManager::class.java).isDeviceLocked
+    internal fun allowedPackage(pkg:String)=AppSelection.allowed(pkg,allowed,controls,packageName)
+    internal fun captureValid()=active && current===this && SystemClock.elapsedRealtime()<deadline && notifications.areNotificationsEnabled() && notifications.getNotificationChannel(CHANNEL)?.importance!=NotificationManager.IMPORTANCE_NONE && !getSystemService(KeyguardManager::class.java).isDeviceLocked
     internal fun captureFinished(){executing=false}
     internal fun status()=if(active) "Connected • "+(if(auto)"AUTO" else "MANUAL")+" • "+lastOutcome+(if(lastError!="none")" ("+lastError+")" else "") else "Connection stopped"
     private fun canControl()=controls && PhoneAccessibility.instance!=null && allowed.isNotEmpty()
@@ -69,7 +70,7 @@ class ControlSession:Service(){
         catch(_:Exception){stopSelf();return START_NOT_STICKY}
         credential=runCatching{CredentialVault(this).load()}.getOrNull()
         if(credential==null){stopSelf();return START_NOT_STICKY}
-        allowed=intent?.getStringArrayListExtra("allowed")?.toSet()?:emptySet()
+        allowed=intent?.getStringArrayListExtra("allowed")?.filter{AppSelection.eligible(it,packageName)}?.toSet()?:emptySet()
         controls=intent?.getBooleanExtra("controls",false)==true
         share=intent?.getBooleanExtra("share",false)==true
         deadline=SystemClock.elapsedRealtime()+30*60*1000
@@ -97,6 +98,7 @@ class ControlSession:Service(){
                     if(active && pending==null && !executing){
                         val q=relay.call("device-poll",token=d.token).optJSONObject("command")
                         if(q!=null){
+                            if(auto)interactiveUntil=SystemClock.elapsedRealtime()+8000L
                             val req=LocalRequest(q.getString("id"),q.getString("command"),q.optJSONObject("payload")?:JSONObject(),java.time.Instant.parse(q.getString("expires_at")).toEpochMilli())
                             if(req.command=="desktop.status"){
                                 if(active && authorize(req,d)){
@@ -119,7 +121,7 @@ class ControlSession:Service(){
                     }
                     pollFailures=0
                 }catch(e:RelayFailure){pollFailures=(pollFailures+1).coerceAtMost(4);if(e.status==401)main.post{end()}}catch(_:Exception){pollFailures=(pollFailures+1).coerceAtMost(4)}
-                val delay=if(pollFailures>0)minOf(10000L,1000L*(1L shl pollFailures)) else if(auto)750L else 2000L
+                val delay=if(pollFailures>0)minOf(10000L,1000L*(1L shl pollFailures)) else if(auto && !executing && pending==null && SystemClock.elapsedRealtime()<interactiveUntil)180L else if(auto)750L else 2000L
                 main.post{if(active)main.postDelayed(this,delay)}
             }
         }
@@ -175,11 +177,30 @@ class ControlSession:Service(){
         lastOutcome=if(error==null)"completed" else "failed"
         lastError=when {
             error==null -> "none"
+            error.startsWith("Target app not active") -> "target_not_active"
+            error.startsWith("Target contains protected content") -> "target_protected"
+            error.startsWith("Target accessibility tree limit") -> "accessibility_tree_limit"
+            error.startsWith("Target window unavailable") -> "window_unavailable"
+            error.startsWith("App observation failed") -> "observation_failed"
+            error.startsWith("Local permission unavailable") -> "local_permission_unavailable"
             error.startsWith("The approved app is not active") -> "target_not_active_or_protected"
             error.startsWith("Keyboard editor") -> "keyboard_editor_unavailable"
             error.startsWith("Keyboard window") -> "keyboard_window_unavailable"
             error.startsWith("Keyboard key") -> "keyboard_key_unavailable"
             error.startsWith("Keyboard dispatch") -> "keyboard_dispatch_failed"
+            error.startsWith("Native browser input permission denied") -> "browser_input_permission_denied"
+            error.startsWith("Native browser input method missing") -> "browser_input_method_missing"
+            error.startsWith("Native browser input not started") -> "browser_input_not_started"
+            error.startsWith("Native browser input editor info missing") -> "browser_editor_info_missing"
+            error.startsWith("Native browser input package mismatch") -> "browser_editor_package_mismatch"
+            error.startsWith("Native browser input editor policy rejected") -> "browser_editor_policy_rejected"
+            error.startsWith("Native browser input connection missing") -> "browser_connection_missing"
+            error.startsWith("Native browser input editor changed") -> "browser_editor_changed"
+            error.startsWith("Native browser input sample missing") -> "browser_sample_missing"
+            error.startsWith("Native browser input sample incomplete") -> "browser_sample_incomplete"
+            error.startsWith("Native browser input selection") -> "browser_selection_unconfirmed"
+            error.startsWith("Native browser input dispatch uncertain") -> "browser_dispatch_uncertain"
+            error.startsWith("Native browser input exception") -> "browser_input_exception"
             error.startsWith("Native browser input") -> "browser_input_unavailable"
             error.startsWith("No focused editor") -> "focused_editor_unavailable"
             error.startsWith("Focused editor changed") -> "focused_editor_changed"

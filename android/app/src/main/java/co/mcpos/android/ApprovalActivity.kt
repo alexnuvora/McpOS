@@ -31,7 +31,7 @@ class ApprovalActivity:Activity(){
                 "swipe" -> "Swipe "+p.optDouble("x")+", "+p.optDouble("y")+" to "+p.optDouble("endX")+", "+p.optDouble("endY")
                 "scroll" -> "Scroll "+p.optString("direction")
                 "text" -> "Replace the focused field with: "+p.optString("text")
-                "key" -> "Press "+p.optString("key")
+                "key" -> if(p.optString("key")=="character")"Press character: "+p.optString("text") else "Press "+p.optString("key")
                 "snapshot" -> "Read visible interface labels and element bounds."
                 "launch" -> "Open or switch to this app."
                 else -> "Unknown action"

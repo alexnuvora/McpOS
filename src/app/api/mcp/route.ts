@@ -85,7 +85,7 @@ function makeServer(client: McpClient) {
         authenticatedClient: client.client_name,
         mode: "outbound-device-relay",
         executionMode: "permission-gated",
-        availableTools: ["mcpos_execute_task", "mcpos_get_task_status", "mcpos_cancel_task", "mcpos_status", "mcpos_capabilities", "mcpos_list_devices", "mcpos_request_desktop_status", "mcpos_capture_screen", "mcpos_get_accessibility_snapshot", "mcpos_access_approved_files", "mcpos_request_input_action", "mcpos_browser_automation", "mcpos_get_command_status", "mcpos_profile", "mcpos_get_audit_history"],
+        availableTools: ["mcpos_execute_task", "mcpos_get_task_status", "mcpos_cancel_task", "mcpos_status", "mcpos_capabilities", "mcpos_list_devices", "mcpos_request_desktop_status", "mcpos_android_action", "mcpos_capture_screen", "mcpos_get_accessibility_snapshot", "mcpos_access_approved_files", "mcpos_request_input_action", "mcpos_browser_automation", "mcpos_get_command_status", "mcpos_profile", "mcpos_get_audit_history"],
       }, null, 2) }] };
     },
   );
@@ -106,6 +106,7 @@ function makeServer(client: McpClient) {
         enabled: ["per-client bearer authentication", "workspace status", "capability discovery", "paired-device listing", "outbound command polling", "read-only desktop status request", "one-shot JPEG screen capture", "bounded read-only Windows application discovery", "read-only approved-folder text access", "one-shot pointer and text-entry actions with local approval", "isolated browser navigation and selector automation", "paginated audit history and session revocation", "OAuth 2.1 authorization-code with PKCE and rotating refresh tokens"],
         permissionGated: ["screen capture local switch", "Windows accessibility local switch", "native folder-picker grants", "fresh local approval for every input action", "isolated browser local switch and fresh approval for navigation/click/type"],
         desktop023: ["ordered MCP tasks and task progress", "optional screenshots after actions", "snapshot-bound browser elements and same-origin frames", "native window controls and browser shortcuts", "clipboard writes", "application launching and focus", "locally selected browser file transfers", "per-task action permissions", "WebSocket relay with HTTP fallback", "multi-monitor capture and pointer coordinates"],
+        android: ["visible, time-limited Android connection", "locally selected apps without a numeric selection cap in Android 0.2.12+", "active approved app inspection and gestures", "app-window-only screenshot observation with consent (Android 14+)", "bounded pointer and visual batches", "non-sensitive text and keyboard input with local permission", "approved app launching; not hidden background interaction"],
         planned: includePlanned === false ? [] : [
           "full accessibility-tree inspection",
           "file writes and deletes",
@@ -190,10 +191,11 @@ function makeServer(client: McpClient) {
   const androidRegion=z.object({left:z.number().min(0).max(1),top:z.number().min(0).max(1),right:z.number().min(0).max(1),bottom:z.number().min(0).max(1),minChanged:z.number().min(0.03).max(0.9).optional(),beforeColor:z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),afterColor:z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),minColorMatch:z.number().min(0.1).max(1).optional(),colorTolerance:z.number().int().min(0).max(150).optional()});
   server.registerTool("mcpos_android_action", {
     title: "Request an approved Android app action",
-    description: "Target one explicit paired Android device and a locally selected app package. The phone enforces its locally selected Manual or Auto mode. Snapshot visible UI, observe an active app without touching it, tap/swipe/drag or batch up to six same-app pointer actions, or visual_batch up to 30 steps on Android 0.2.4+ with a required changed-region test after each step. Drag duration must be 400–1800 ms, or 200–1800 ms in opt-in fastMode on Android 0.2.5+. Visual steps can require source/destination colour predicates using beforeColor/afterColor (#RRGGBB) and alsoVerifyRegion. checkpointTap attempts a pre-authorized tap on completion or visual failure only if its beforeRegion colour matches; afterRegion checks the outcome. Returned screenshot precedes the checkpoint tap. Visual checks are not semantic proof. in normalized app bounds (0.03–0.97), scroll, replace focused non-sensitive text, press Back/Enter or, on Android 0.2.9+, press a visible keyboard character/space/backspace (requires local keyboard opt-in), or launch/switch to an approved app. afterScreenshot requires local permission for one final app-window screenshot (Android 14+). Never use on password, payment, security or other sensitive screens.",
+    description: "Returns results and an approved app screenshot automatically as soon as available (up to 8 seconds by default, 20 for batches). Set afterScreenshot:false to skip optional capture or waitMs:0 to queue only. Resume pending commands by ID, never repeat input. Target one explicit paired Android device and a locally selected app package. The phone enforces its locally selected Manual or Auto mode. Snapshot visible UI, observe an active app without touching it, tap/swipe/drag or batch up to six same-app pointer actions, or visual_batch up to 30 steps on Android 0.2.4+ with a required changed-region test after each step. Drag duration must be 400–1800 ms, or 200–1800 ms in opt-in fastMode on Android 0.2.5+. Visual steps can require source/destination colour predicates using beforeColor/afterColor (#RRGGBB) and alsoVerifyRegion. checkpointTap attempts a pre-authorized tap on completion or visual failure only if its beforeRegion colour matches; afterRegion checks the outcome. Returned screenshot precedes the checkpoint tap. Visual checks are not semantic proof. in normalized app bounds (0.03–0.97), scroll, replace focused non-sensitive text, press Back/Enter or, on Android 0.2.9+, press a visible keyboard character/space/backspace (requires local keyboard opt-in), or launch/switch to an approved app. afterScreenshot requires local permission for one final app-window screenshot (Android 14+). Never use on password, payment, security or other sensitive screens.",
     annotations: {readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true},
     _meta:{securitySchemes:[{type:"oauth2",scopes:["workspace.read","screen.accessibility","input.pointer","input.keyboard","screen.capture"]}]},
     inputSchema:z.object({
+      waitMs:z.number().int().min(0).max(20000).optional(),
       deviceId:z.string().uuid(),
       packageName:z.string().min(3).max(200).regex(/^[A-Za-z][A-Za-z0-9_.]+$/),
       action:z.enum(["snapshot","observe","tap","swipe","drag","scroll","batch","visual_batch","text","key","launch"]),
@@ -207,14 +209,17 @@ function makeServer(client: McpClient) {
       key:z.enum(["back","enter","character","space","backspace"]).optional(),afterScreenshot:z.boolean().optional()
     }),
   },async (args)=>{
-    const {deviceId,packageName,action,afterScreenshot}=args;
+    const {deviceId,packageName,action}=args;
+    const waitMs=args.waitMs??(action==="batch"||action==="visual_batch"?20000:8000);
+    let afterScreenshot=args.afterScreenshot??(action!=="snapshot"&&client.scopes.includes("screen.capture"));
     const denied=(text:string)=>({isError:true,content:[{type:"text" as const,text}]});
     const mapping={observe:["desktop.accessibility","screen.accessibility","screen.accessibility"],visual_batch:["input.pointer.scroll","input.pointer","input.pointer"],snapshot:["desktop.accessibility","screen.accessibility","screen.accessibility"],tap:["input.pointer.click","input.pointer","input.pointer"],swipe:["input.pointer.scroll","input.pointer","input.pointer"],drag:["input.pointer.scroll","input.pointer","input.pointer"],batch:["input.pointer.scroll","input.pointer","input.pointer"],scroll:["input.pointer.scroll","input.pointer","input.pointer"],text:["input.keyboard.type","input.keyboard","input.keyboard"],key:["input.keyboard.shortcut","input.keyboard","input.keyboard"],launch:["desktop.launch","input.keyboard","apps.launch"]} as const;
     const [command,scope,capability]=mapping[action];
     if(!client.scopes.includes("workspace.read"))return scopeError("workspace.read");
     if(!client.scopes.includes(scope))return scopeError(scope);
     if(afterScreenshot&&!client.scopes.includes("screen.capture"))return scopeError("screen.capture");
-    if(packageName.startsWith("com.android.")||packageName==="android"||packageName==="co.mcpos.android"||/permissioncontroller|packageinstaller|launcher/i.test(packageName))return denied("System, security and companion apps cannot be controlled.");
+    if(action==="snapshot"&&afterScreenshot===true)return denied("Snapshot returns interface labels. Use observe with afterScreenshot:true for a read-only app screenshot.");
+    if(packageName.startsWith("com.android.")||packageName==="android"||packageName==="co.mcpos.android"||packageName==="com.mobiauth"||/permissioncontroller|packageinstaller|launcher|authenticator/i.test(packageName))return denied("System, security and companion apps cannot be controlled.");
     const pointerValid=(step:{action:string;x?:number;y?:number;endX?:number;endY?:number;direction?:string;durationMs?:number})=>{
       if(step.action==="scroll")return !!step.direction;
       if(!["tap","swipe","drag"].includes(step.action))return false;
@@ -254,7 +259,10 @@ function makeServer(client: McpClient) {
     if((action==="drag"||action==="batch"||args.gestureFallback)&&device.relay_version<5)return denied("Android 0.2.2 alpha or later is required.");
     if(afterScreenshot){
       const screen=await supabaseRest(`mcpos_device_permissions?select=enabled&device_id=eq.${device.id}&capability=eq.screen.capture&limit=1`);
-      if(!screen.ok||!(await screen.json())[0]?.enabled)return denied("Android screenshot sharing is not enabled locally.");
+      if(!screen.ok||!(await screen.json())[0]?.enabled){
+        if(visual||args.afterScreenshot===true)return denied("Android screenshot sharing is not enabled locally.");
+        afterScreenshot=false;
+      }
     }
     const permissions=await supabaseRest(`mcpos_device_permissions?select=enabled&device_id=eq.${device.id}&capability=eq.${capability}&limit=1`);
     if(!permissions.ok||!(await permissions.json())[0]?.enabled)return denied("This Android capability is not enabled locally.");
@@ -263,7 +271,29 @@ function makeServer(client: McpClient) {
     if(!queued.ok)return queueError(queued);
     const [row]=await queued.json();
     await supabaseRest("mcpos_device_audit",{method:"POST",headers:{Prefer:"return=minimal"},body:JSON.stringify({user_id:client.user_id,device_id:device.id,event_type:"android."+action+".requested",outcome:"success",metadata:{command_id:row.id,client_name:client.client_name}})});
-    return {content:[{type:"text",text:JSON.stringify({commandId:row.id,device:device.device_name,status:"queued",nextStep:"Call mcpos_get_command_status. If the phone is in Manual mode, approve its notification first. Do not resubmit a pending action. Visual batches check changed pixels in specified regions; other batches report dispatch only. Neither proves semantic success."},null,2)}]};
+    if(waitMs){
+      // Poll metadata only. Keep one-time image retrieval and scope checks in readCommand.
+      const deadline=Date.now()+waitMs;
+      let interval=180;
+      try {
+        while(Date.now()<deadline){
+          await new Promise(resolve=>setTimeout(resolve,Math.min(interval,Math.max(0,deadline-Date.now()))));
+          if(Date.now()>=deadline)break;
+          const state=await supabaseRest(`mcpos_device_commands?select=status&id=eq.${row.id}&mcp_client_id=eq.${client.id}&user_id=eq.${client.user_id}&limit=1`);
+          if(!state.ok)break;
+          const [current]=await state.json();
+          if(!current)break;
+          if(!["queued","claimed"].includes(current.status)){
+            const reply=await readCommand(row.id);
+            return {...reply,content:[{type:"text" as const,text:JSON.stringify({commandId:row.id,device:device.device_name,status:current.status})},...reply.content]};
+          }
+          interval=Math.min(900,interval+120);
+        }
+      } catch {
+        // The write succeeded. Preserve the ID even if the read failed.
+      }
+    }
+    return {content:[{type:"text",text:JSON.stringify({commandId:row.id,device:device.device_name,status:waitMs?"pending":"queued",nextStep:"Call mcpos_get_command_status. If the phone is in Manual mode, approve its notification first. Do not resubmit a pending action. Visual batches check changed pixels in specified regions; other batches report dispatch only. Neither proves semantic success."},null,2)}]};
   });
 
   server.registerTool(
