@@ -284,7 +284,7 @@ class PhoneAccessibility: AccessibilityService() {
         // Hold down before dragging, then continue the same touch without lifting.
         if(p.optString("action")=="drag"){
             val holdPath=Path().apply{moveTo(start.first,start.second)}
-            val hold=GestureDescription.StrokeDescription(holdPath,0,if(fast)90L else 180L,true)
+            val hold=GestureDescription.StrokeDescription(holdPath,0,if(fast)50L else 180L,true)
             val g=GestureDescription.Builder().addStroke(hold).build()
             val accepted=dispatchGesture(g,object:GestureResultCallback(){
                 override fun onCompleted(gestureDescription:GestureDescription){
@@ -457,7 +457,14 @@ class PhoneAccessibility: AccessibilityService() {
                     }
                 }
             }
-            fun next(i:Int){
+            fun clock()=android.os.SystemClock.elapsedRealtime()
+            fun requestPermit():MovePermit {
+                val permit=MovePermit()
+                s.reauthorizeStep(r){allowed->permit.resolve(clock(),allowed)}
+                return permit
+            }
+            var lastDispatch:Long?=null
+            fun next(i:Int,prepared:MovePermit?=null,frame:List<IntArray>?=null){
                 if(once.get())return
                 if(!s.valid(r)){endBatch(false,"Session ended or command expired.");return}
                 fun authorizedStep(authorized:Boolean){
@@ -471,40 +478,98 @@ class PhoneAccessibility: AccessibilityService() {
                     val checks=regions(step)
                     fun perform(before:List<IntArray>?=null){
                         if(!s.valid(r)){endBatch(false,"Session ended.");return}
+                        val dispatchedAt=clock()
+                        val interval=lastDispatch?.let{dispatchedAt-it}
+                        lastDispatch=dispatchedAt
+                        // Overlap only the next authorization request with this gesture.
+                        // It cannot cause a gesture, and expires if observation stalls.
+                        var upcoming:MovePermit?=null
+                        var gestureFinished=false
+                        if(fast && i<parsed.lastIndex){
+                            val lead=if(actionName=="drag")step.optLong("durationMs",900)-160L else 0L
+                            main.postDelayed({
+                                if(!gestureFinished&&!once.get()&&s.valid(r)&&sameWindow())upcoming=requestPermit()
+                            },lead.coerceAtLeast(0L))
+                        }
                         execute(s,sub,!guarded&&after&&i==parsed.lastIndex){value,error->
+                            gestureFinished=true
                             if(error!=null){if(guarded)finishVisual(false,error) else endBatch(false,error);return@execute}
                             dispatchedCount++
                             val item=JSONObject().put("index",i).put("action",actionName).put("dispatched",value.optBoolean("dispatched"))
+                            if(fast){
+                                item.put("dispatch_offset_ms",dispatchedAt-batchStarted)
+                                interval?.let{item.put("dispatch_interval_ms",it)}
+                                item.put("gesture_ms",clock()-dispatchedAt)
+                                if(i<parsed.lastIndex&&upcoming==null)upcoming=requestPermit()
+                            }
                             results.put(item)
                             if(!guarded){
                                 if(i==parsed.lastIndex)endBatch(true,last=value)
                                 else main.postDelayed({next(i+1)},200)
                                 return@execute
                             }
+                            val following=if(fast&&i<parsed.lastIndex)regions(parsed[i+1]) else emptyList()
+                            val verificationStart=clock()
                             fun compare(attempt:Int){
                                 if(once.get())return
                                 if(!s.valid(r)||!sameWindow()){endBatch(false,"Target or session ended.");return}
                                 item.put("frame_attempts",attempt)
-                                visualSample(s,r,checks,originalWindow,originalBounds){pixels->
+                                visualSample(s,r,checks+following,originalWindow,originalBounds){pixels->
+                                    if(once.get())return@visualSample
                                     val fractions=if(pixels!=null&&before!=null)checks.indices.map{j->VisualFeedback.changedFraction(before[j],pixels[j])} else emptyList()
                                     val matched=pixels!=null&&fractions.size==checks.size&&checks.indices.all{j->fractions[j]>=checks[j].optDouble("minChanged",0.12)&&colorMatch(checks[j],pixels[j],"afterColor")}
                                     if(fractions.isNotEmpty())item.put("changed_fraction",fractions[0]).put("changed_fractions",JSONArray(fractions))
                                     if(matched){
                                         item.put("verified",true).put("elapsed_ms",android.os.SystemClock.elapsedRealtime()-stepStarted);verifiedCount++
                                         if(i==parsed.lastIndex)finishVisual(true)
-                                        else main.postDelayed({next(i+1)},if(fast)40L else 350L)
-                                    }else if(attempt < (if(fast) 6 else 3) && sameWindow()){
+                                        else if(fast)next(i+1,upcoming,pixels?.drop(checks.size))
+                                        else main.postDelayed({next(i+1)},350L)
+                                    }else if((if(fast) clock()-verificationStart<1250L else attempt<3) && sameWindow()){
                                         // Sample only while a guarded step is outstanding. Never replay the gesture.
-                                        val retry=if(!fast)450L else if(pixels==null)250L else 160L
+                                        val retry=if(!fast)450L else if(pixels==null)100L else 32L
                                         main.postDelayed({compare(attempt+1)},retry)
                                     }
                                     else{item.put("verified",false);finishVisual(false,if(pixels==null)"Verification capture unavailable." else "Visual postconditions did not match.")}
                                 }
                             }
-                            main.postDelayed({compare(1)},if(fast)120L else 350L)
+                            main.postDelayed({compare(1)},if(fast)32L else 350L)
                         }
                     }
-                    if(guarded){
+                    if(fast){
+                        // Keep only region samples. A matched frame can also be the
+                        // next baseline when the next permit is already fresh.
+                        var permit=prepared?:requestPermit()
+                        var frames=0
+                        fun watch(samples:List<IntArray>?){
+                            if(once.get())return
+                            if(!s.valid(r)||!sameWindow()){endBatch(false,"Target or session ended.");return}
+                            val now=clock()
+                            if(now-stepStarted>5000L){endBatch(false,"Timed out waiting for an authorized frame.");return}
+                            when(permit.state(now)){
+                                MovePermit.State.DENIED,MovePermit.State.USED->{endBatch(false,"Authorization ended.");return}
+                                MovePermit.State.REFRESH->permit=requestPermit()
+                                MovePermit.State.READY->if(samples!=null && samples.size==checks.size){
+                                    if(!checks.indices.all{j->colorMatch(checks[j],samples[j],"beforeColor")}){
+                                        results.put(JSONObject().put("index",i).put("action",actionName).put("dispatched",false).put("verified",false))
+                                        finishVisual(false,"Visual preconditions did not match; action not dispatched.");return
+                                    }
+                                    if(permit.consume(clock())){perform(samples);return}
+                                }
+                                MovePermit.State.WAIT->Unit
+                            }
+                            val delay=when {
+                                frames++==0 -> 0L
+                                samples==null -> 100L
+                                else -> 32L
+                            }
+                            main.postDelayed({
+                                if(!once.get()&&s.valid(r)&&sameWindow()){
+                                    visualSample(s,r,checks,originalWindow,originalBounds,::watch)
+                                }else if(!once.get())endBatch(false,"Target or session ended.")
+                            },delay)
+                        }
+                        watch(frame)
+                    }else if(guarded){
                         fun baseline(attempt:Int){
                             visualSample(s,r,checks,originalWindow,originalBounds){before->
                                 if(before==null){

@@ -96,7 +96,7 @@ class ControlSession:Service(){
                         lastHeartbeat=now;lastReady=ready
                     }
                     if(active && pending==null && !executing){
-                        val q=relay.call("device-poll",token=d.token).optJSONObject("command")
+                        val q=relay.claim(d.token).optJSONObject("command")
                         if(q!=null){
                             if(auto)interactiveUntil=SystemClock.elapsedRealtime()+8000L
                             val req=LocalRequest(q.getString("id"),q.getString("command"),q.optJSONObject("payload")?:JSONObject(),java.time.Instant.parse(q.getString("expires_at")).toEpochMilli())
@@ -105,7 +105,7 @@ class ControlSession:Service(){
                                     val list=mutableListOf("desktop.status")
                                     if(share)list.add("screen.capture")
                                     if(ready)list.addAll(listOf("android.snapshot","android.tap","android.swipe","android.scroll","android.drag","android.batch","android.observe","android.visual_batch","android.text","android.key","android.launch"))
-                                    send(req,d,JSONObject().put("platform","android").put("paired",true).put("connected",true).put("agent_version",BuildConfig.VERSION_NAME).put("execution_enabled",ready).put("approval_mode",if(auto)"auto_selected" else "manual").put("auto_app_screenshots",autoCapture).put("auto_keyboard_actions",auto).put("keyboard_recovery_enabled",recoverKeyboard).put("browser_input_enabled",browserInput).put("visible_keyboard_enabled",visibleKeyboard).put("max_visual_batch_steps",30).put("visual_color_guards",true).put("visual_checkpoint_tap",true).put("visual_fast_mode",true).put("last_action_outcome",lastOutcome).put("last_action_error_code",lastError).put("allowed_packages",org.json.JSONArray(allowed)).put("supported_commands",org.json.JSONArray(list)))
+                                    send(req,d,JSONObject().put("platform","android").put("paired",true).put("connected",true).put("agent_version",BuildConfig.VERSION_NAME).put("execution_enabled",ready).put("approval_mode",if(auto)"auto_selected" else "manual").put("auto_app_screenshots",autoCapture).put("auto_keyboard_actions",auto).put("keyboard_recovery_enabled",recoverKeyboard).put("browser_input_enabled",browserInput).put("visible_keyboard_enabled",visibleKeyboard).put("max_visual_batch_steps",30).put("visual_color_guards",true).put("visual_checkpoint_tap",true).put("visual_fast_mode",true).put("local_frame_loop",true).put("claim_transport",if(relay.connected)"websocket" else "https").put("last_action_outcome",lastOutcome).put("last_action_error_code",lastError).put("allowed_packages",org.json.JSONArray(allowed)).put("supported_commands",org.json.JSONArray(list)))
                                 }
                             }else if(valid(req) && ((req.command=="screen.capture"&&share)||(ready&&req.payload.optBoolean("android")&&allowedPackage(req.payload.optString("package"))))){
                                 main.post{
@@ -121,7 +121,7 @@ class ControlSession:Service(){
                     }
                     pollFailures=0
                 }catch(e:RelayFailure){pollFailures=(pollFailures+1).coerceAtMost(4);if(e.status==401)main.post{end()}}catch(_:Exception){pollFailures=(pollFailures+1).coerceAtMost(4)}
-                val delay=if(pollFailures>0)minOf(10000L,1000L*(1L shl pollFailures)) else if(auto && !executing && pending==null && SystemClock.elapsedRealtime()<interactiveUntil)180L else if(auto)750L else 2000L
+                val delay=if(pollFailures>0)minOf(10000L,1000L*(1L shl pollFailures)) else if(auto && !executing && pending==null && SystemClock.elapsedRealtime()<interactiveUntil)100L else if(auto)750L else 2000L
                 main.post{if(active)main.postDelayed(this,delay)}
             }
         }
@@ -219,12 +219,12 @@ class ControlSession:Service(){
         }
     }
     private fun end(){
-        active=false;pending=null;PhoneAccessibility.instance?.restoreKeyboardMode();notifications.cancel(802);main.removeCallbacksAndMessages(null)
+        active=false;relay.stopClaims();pending=null;PhoneAccessibility.instance?.restoreKeyboardMode();notifications.cancel(802);main.removeCallbacksAndMessages(null)
         stopService(Intent(this,OneShotCaptureService::class.java))
         stopSelf()
     }
     override fun onDestroy(){
-        active=false;pending=null;PhoneAccessibility.instance?.restoreKeyboardMode();if(current===this)current=null
+        active=false;relay.stopClaims();pending=null;PhoneAccessibility.instance?.restoreKeyboardMode();if(current===this)current=null
         main.removeCallbacksAndMessages(null);notifications.cancel(802)
         stopService(Intent(this,OneShotCaptureService::class.java))
         val d=credential

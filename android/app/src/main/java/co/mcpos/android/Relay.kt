@@ -7,6 +7,15 @@ import javax.net.ssl.HttpsURLConnection
 internal class RelayFailure(val status: Int) : Exception("Relay request failed ($status)")
 internal class Relay {
     private val base = "https://kvwwabuqydwsbhlcqxwz.supabase.co/functions/v1/"
+    private val channel by lazy { ClaimChannel() }
+    val connected get()=channel.connected
+    fun stopClaims()=channel.close()
+    fun claim(token:String):JSONObject {
+        val request=okhttp3.Request.Builder().url(base+"device-poll")
+            .header("apikey",BuildConfig.SUPABASE_PUBLIC_KEY)
+            .header("Authorization","Bearer "+token).build()
+        return JSONObject(channel.claim(request){call("device-poll",token=token).toString()})
+    }
     fun call(endpoint: String, body: JSONObject = JSONObject(), token: String? = null): JSONObject {
         require(endpoint in setOf("android-pairing-complete","device-heartbeat","device-poll","device-result"))
         check(BuildConfig.SUPABASE_PUBLIC_KEY.isNotEmpty()) { "Build is missing public configuration." }

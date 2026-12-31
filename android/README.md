@@ -1,3 +1,11 @@
+## Android 0.2.14 alpha
+
+Start a visible control session and select the target app. The companion uses the existing authenticated device-poll WebSocket for serial claims. It reconnects with HTTPS fallback on failed upgrades. No additional server deployment is needed if the relay supports the claim protocol. This is a persistent request/response channel, not server push. Status reports claim_transport and local_frame_loop.
+
+Use android_action with visual_batch, fastMode true and afterScreenshot true on Android 14+ with local app capture approval. Pass only planned moves with verifyRegion and preferably beforeColor and afterColor. Use durationMs 200 for short drags. All prior limits, permission checks and checkpoint semantics apply. Only the final app frame is returned. During the batch the companion samples the approved window while waiting for permission and checking each result. It shares a successful verification frame with the next baseline when possible. No samples are kept between batches. A single-use authorization for the next step can overlap the current gesture and must be refreshed after 150 ms. An unexpected precondition stops the plan. A pixel change alone cannot prove puzzle progress.
+
+Measure steps[].dispatch_interval_ms between successive gesture starts, gesture_ms for the input itself and elapsed_ms for the batch including final capture. Compare the median and p95 across a representative run to the 200–400 ms target. Include failed moves separately. Screen capture throttling, hardware and server authorization latency may increase the interval. Only the Android app changes in this release. Install the matching APK before testing.
+
 # McpOS Android 0.2.1 alpha — private testing
 
 Android 10+ companion. Pair with an Android code from the dashboard. Start a visible, user-initiated background session (30 minutes maximum; no boot restart). Android may terminate the session; stop via the persistent notification or app. Notification permission is mandatory.
