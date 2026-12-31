@@ -450,6 +450,9 @@ class PhoneAccessibility: AccessibilityService() {
                                 return@execute
                             }
                             fun compare(attempt:Int){
+                                if(once.get())return
+                                if(!s.valid(r)||!sameWindow()){endBatch(false,"Target or session ended.");return}
+                                item.put("frame_attempts",attempt)
                                 visualSample(s,r,checks,originalWindow,originalBounds){pixels->
                                     val fractions=if(pixels!=null&&before!=null)checks.indices.map{j->VisualFeedback.changedFraction(before[j],pixels[j])} else emptyList()
                                     val matched=pixels!=null&&fractions.size==checks.size&&checks.indices.all{j->fractions[j]>=checks[j].optDouble("minChanged",0.12)&&colorMatch(checks[j],pixels[j],"afterColor")}
@@ -458,11 +461,15 @@ class PhoneAccessibility: AccessibilityService() {
                                         item.put("verified",true).put("elapsed_ms",android.os.SystemClock.elapsedRealtime()-stepStarted);verifiedCount++
                                         if(i==parsed.lastIndex)finishVisual(true)
                                         else main.postDelayed({next(i+1)},if(fast)40L else 350L)
-                                    }else if(attempt<3&&sameWindow())main.postDelayed({compare(attempt+1)},if(fast)350L else 450L)
+                                    }else if(attempt < (if(fast) 6 else 3) && sameWindow()){
+                                        // Sample only while a guarded step is outstanding. Never replay the gesture.
+                                        val retry=if(!fast)450L else if(pixels==null)250L else 160L
+                                        main.postDelayed({compare(attempt+1)},retry)
+                                    }
                                     else{item.put("verified",false);finishVisual(false,if(pixels==null)"Verification capture unavailable." else "Visual postconditions did not match.")}
                                 }
                             }
-                            main.postDelayed({compare(1)},if(fast)220L else 350L)
+                            main.postDelayed({compare(1)},if(fast)120L else 350L)
                         }
                     }
                     if(guarded){
@@ -536,7 +543,7 @@ class PhoneAccessibility: AccessibilityService() {
                     })
                     main.postDelayed({finish(value.put("screenshot","Timed out"))},3500)
                 }catch(_:Exception){finish(value.put("screenshot","Unavailable"))}
-            },350)
+            },if(action=="observe")0L else 350L)
         }
         if(action=="observe"&&r.command=="desktop.accessibility"){
             if(!after){finish(error="App screenshot sharing is not approved.");return}

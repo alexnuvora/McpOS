@@ -190,10 +190,11 @@ function makeServer(client: McpClient) {
   const androidRegion=z.object({left:z.number().min(0).max(1),top:z.number().min(0).max(1),right:z.number().min(0).max(1),bottom:z.number().min(0).max(1),minChanged:z.number().min(0.03).max(0.9).optional(),beforeColor:z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),afterColor:z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),minColorMatch:z.number().min(0.1).max(1).optional(),colorTolerance:z.number().int().min(0).max(150).optional()});
   server.registerTool("mcpos_android_action", {
     title: "Request an approved Android app action",
-    description: "Target one explicit paired Android device and a locally selected app package. The phone enforces its locally selected Manual or Auto mode. Snapshot visible UI, observe an active app without touching it, tap/swipe/drag or batch up to six same-app pointer actions, or visual_batch up to 30 steps on Android 0.2.4+ with a required changed-region test after each step. Drag duration must be 400–1800 ms, or 200–1800 ms in opt-in fastMode on Android 0.2.5+. Visual steps can require source/destination colour predicates using beforeColor/afterColor (#RRGGBB) and alsoVerifyRegion. checkpointTap attempts a pre-authorized tap on completion or visual failure only if its beforeRegion colour matches; afterRegion checks the outcome. Returned screenshot precedes the checkpoint tap. Visual checks are not semantic proof. in normalized app bounds (0.03–0.97), scroll, replace focused non-sensitive text, press Back/Enter or, on Android 0.2.9+, press a visible keyboard character/space/backspace (requires local keyboard opt-in), or launch/switch to an approved app. afterScreenshot requires local permission for one final app-window screenshot (Android 14+). Never use on password, payment, security or other sensitive screens.",
+    description: "Use waitMs:8000 with afterScreenshot:true for single-call visual feedback when permitted. Resume pending commands by ID, never repeat input. Target one explicit paired Android device and a locally selected app package. The phone enforces its locally selected Manual or Auto mode. Snapshot visible UI, observe an active app without touching it, tap/swipe/drag or batch up to six same-app pointer actions, or visual_batch up to 30 steps on Android 0.2.4+ with a required changed-region test after each step. Drag duration must be 400–1800 ms, or 200–1800 ms in opt-in fastMode on Android 0.2.5+. Visual steps can require source/destination colour predicates using beforeColor/afterColor (#RRGGBB) and alsoVerifyRegion. checkpointTap attempts a pre-authorized tap on completion or visual failure only if its beforeRegion colour matches; afterRegion checks the outcome. Returned screenshot precedes the checkpoint tap. Visual checks are not semantic proof. in normalized app bounds (0.03–0.97), scroll, replace focused non-sensitive text, press Back/Enter or, on Android 0.2.9+, press a visible keyboard character/space/backspace (requires local keyboard opt-in), or launch/switch to an approved app. afterScreenshot requires local permission for one final app-window screenshot (Android 14+). Never use on password, payment, security or other sensitive screens.",
     annotations: {readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true},
     _meta:{securitySchemes:[{type:"oauth2",scopes:["workspace.read","screen.accessibility","input.pointer","input.keyboard","screen.capture"]}]},
     inputSchema:z.object({
+      waitMs:z.number().int().min(0).max(20000).optional(),
       deviceId:z.string().uuid(),
       packageName:z.string().min(3).max(200).regex(/^[A-Za-z][A-Za-z0-9_.]+$/),
       action:z.enum(["snapshot","observe","tap","swipe","drag","scroll","batch","visual_batch","text","key","launch"]),
@@ -263,7 +264,29 @@ function makeServer(client: McpClient) {
     if(!queued.ok)return queueError(queued);
     const [row]=await queued.json();
     await supabaseRest("mcpos_device_audit",{method:"POST",headers:{Prefer:"return=minimal"},body:JSON.stringify({user_id:client.user_id,device_id:device.id,event_type:"android."+action+".requested",outcome:"success",metadata:{command_id:row.id,client_name:client.client_name}})});
-    return {content:[{type:"text",text:JSON.stringify({commandId:row.id,device:device.device_name,status:"queued",nextStep:"Call mcpos_get_command_status. If the phone is in Manual mode, approve its notification first. Do not resubmit a pending action. Visual batches check changed pixels in specified regions; other batches report dispatch only. Neither proves semantic success."},null,2)}]};
+    if(args.waitMs){
+      // Poll metadata only. Keep one-time image retrieval and scope checks in readCommand.
+      const deadline=Date.now()+args.waitMs;
+      let interval=180;
+      try {
+        while(Date.now()<deadline){
+          await new Promise(resolve=>setTimeout(resolve,Math.min(interval,Math.max(0,deadline-Date.now()))));
+          if(Date.now()>=deadline)break;
+          const state=await supabaseRest(`mcpos_device_commands?select=status&id=eq.${row.id}&mcp_client_id=eq.${client.id}&user_id=eq.${client.user_id}&limit=1`);
+          if(!state.ok)break;
+          const [current]=await state.json();
+          if(!current)break;
+          if(!["queued","claimed"].includes(current.status)){
+            const reply=await readCommand(row.id);
+            return {...reply,content:[{type:"text" as const,text:JSON.stringify({commandId:row.id,device:device.device_name,status:current.status})},...reply.content]};
+          }
+          interval=Math.min(900,interval+120);
+        }
+      } catch {
+        // The write succeeded. Preserve the ID even if the read failed.
+      }
+    }
+    return {content:[{type:"text",text:JSON.stringify({commandId:row.id,device:device.device_name,status:args.waitMs?"pending":"queued",nextStep:"Call mcpos_get_command_status. If the phone is in Manual mode, approve its notification first. Do not resubmit a pending action. Visual batches check changed pixels in specified regions; other batches report dispatch only. Neither proves semantic success."},null,2)}]};
   });
 
   server.registerTool(

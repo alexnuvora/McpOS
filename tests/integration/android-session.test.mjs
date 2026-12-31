@@ -84,6 +84,12 @@ test("Android status and capture require a local session; Windows remains the de
   assert.equal((await action(observe)).isError,true);
   assert.equal((await action(visualBatch)).isError,true);
   await beat({android_status_enabled:true,android_capture_version:1,android_controls_enabled:true,android_control_version:3});
+  const waiting=await action({...observe,waitMs:50});
+  const pending=JSON.parse(waiting.content[0].text);
+  assert.equal(pending.status,"pending");
+  const pendingRow=await admin.from("mcpos_device_commands").select("payload,status").eq("id",pending.commandId).single();
+  assert.ifError(pendingRow.error);assert.equal(pendingRow.data.status,"queued");
+  assert.equal(pendingRow.data.payload.waitMs,undefined);
   const v6=await admin.from("mcpos_devices").select("relay_version").eq("id",phone).single();assert.ifError(v6.error);assert.equal(v6.data.relay_version,6);
   for(const [args,expectedCommand] of [[observe,"desktop.accessibility"],[visualBatch,"input.pointer.scroll"]]){
     const res=await action(args);assert.notEqual(res.isError,true,JSON.stringify(res.content));

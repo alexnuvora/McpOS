@@ -26,6 +26,7 @@ class ControlSession:Service(){
     private var lastHeartbeat=0L
     private var lastReady:Boolean?=null
     private var pollFailures=0
+    private var interactiveUntil=0L
     private var share=false
     private var controls=false
     private var auto=false
@@ -97,6 +98,7 @@ class ControlSession:Service(){
                     if(active && pending==null && !executing){
                         val q=relay.call("device-poll",token=d.token).optJSONObject("command")
                         if(q!=null){
+                            if(auto)interactiveUntil=SystemClock.elapsedRealtime()+8000L
                             val req=LocalRequest(q.getString("id"),q.getString("command"),q.optJSONObject("payload")?:JSONObject(),java.time.Instant.parse(q.getString("expires_at")).toEpochMilli())
                             if(req.command=="desktop.status"){
                                 if(active && authorize(req,d)){
@@ -119,7 +121,7 @@ class ControlSession:Service(){
                     }
                     pollFailures=0
                 }catch(e:RelayFailure){pollFailures=(pollFailures+1).coerceAtMost(4);if(e.status==401)main.post{end()}}catch(_:Exception){pollFailures=(pollFailures+1).coerceAtMost(4)}
-                val delay=if(pollFailures>0)minOf(10000L,1000L*(1L shl pollFailures)) else if(auto)750L else 2000L
+                val delay=if(pollFailures>0)minOf(10000L,1000L*(1L shl pollFailures)) else if(auto && !executing && pending==null && SystemClock.elapsedRealtime()<interactiveUntil)180L else if(auto)750L else 2000L
                 main.post{if(active)main.postDelayed(this,delay)}
             }
         }
