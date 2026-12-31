@@ -88,7 +88,13 @@ test("Android status and capture require a local session; Windows remains the de
   assert.equal((await action(observe)).isError,true);
   assert.equal((await action(visualBatch)).isError,true);
   await beat({android_status_enabled:true,android_capture_version:1,android_controls_enabled:true,android_control_version:3});
-  const waiting=await action({...observe,waitMs:50});
+  async function queuedCount(){
+    const result=await admin.from("mcpos_device_commands").select("id",{count:"exact",head:true}).eq("device_id",phone);
+    assert.ifError(result.error);return result.count;
+  }
+  const priorCount=await queuedCount();
+  const waiting=await action({...observe,waitMs:400});
+  assert.equal(await queuedCount(),priorCount+1,"polling must not duplicate commands");
   const pending=JSON.parse(waiting.content[0].text);
   assert.equal(pending.status,"pending");
   const pendingRow=await admin.from("mcpos_device_commands").select("payload,status").eq("id",pending.commandId).single();
